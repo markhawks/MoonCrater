@@ -10,10 +10,24 @@ $job = null;
 $targets = [];
 $completed = 0;
 $error = '';
+$cleared = $_SESSION['onboarding_history_cleared'] ?? null;
+unset($_SESSION['onboarding_history_cleared']);
 $modeLabels = ['local_test' => 'Local Ansible Test', 'simulation' => 'Simulation', 'registration' => 'Satellite Registration'];
 try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         require_csrf();
+        if (($_POST['action'] ?? '') === 'clear_test_history') {
+            $deleted = $pdo->exec("
+                DELETE FROM onboarding_simulations
+                WHERE (mode = 'local_test' AND (started_at IS NULL OR completed_at IS NOT NULL))
+                   OR (mode = 'simulation' AND (completed_at IS NOT NULL
+                       OR CURRENT_TIMESTAMP >= created_at + jsonb_array_length(targets) * interval '2 seconds'))
+            ");
+            audit_event('onboarding_test_history_cleared', ['deleted' => $deleted]);
+            $_SESSION['onboarding_history_cleared'] = $deleted;
+            header('Location: onboarding_simulations.php', true, 303);
+            exit;
+        }
         $statement = $pdo->prepare("INSERT INTO onboarding_simulations (created_by, targets, mode) VALUES (?, CAST(? AS jsonb), 'local_test') RETURNING id");
         $statement->execute([(string) $_SESSION['username'], json_encode([
             ['hostname' => 'localhost-success'],
@@ -60,10 +74,10 @@ try {
 <body>
 <main style="max-width:960px;margin:24px auto;padding:0 16px;">
     <h1>Satellite Onboarding Simulations</h1>
-    <p><a href="satellite_onboarding.php" style="color:#85c1e9;">← Back to Satellite Onboarding</a></p>
+    <p><a href="satellite_onboarding.php" class="btn-header">← Back to Satellite Server Onboarding</a></p>
     <form method="post" action="onboarding_simulations.php">
         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
-        <button type="submit">Queue Local Ansible Test</button>
+        <button type="submit" class="btn-header">Queue Local Ansible Test</button>
     </form>
     <p>The local test runs two fixed checks on localhost. One succeeds and one intentionally fails.</p>
     <?php if ($error !== ''): ?><p role="alert"><?= htmlspecialchars($error) ?></p><?php endif; ?>
@@ -97,6 +111,13 @@ try {
     <?php endif; ?>
     <section class="card">
         <h2>Recent Simulations</h2>
+        <form method="post" action="onboarding_simulations.php" onsubmit="return confirm('Permanently delete queued local tests and completed tests and simulations?');">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
+            <button type="submit" class="btn-header" name="action" value="clear_test_history">Clear Test History</button>
+        </form>
+        <?php if ($cleared !== null): ?>
+            <p role="status"><?= (int) $cleared ?> test or simulation records deleted.</p>
+        <?php endif; ?>
         <?php if ($jobs): ?>
             <table class="table">
                 <thead><tr><th scope="col">Job</th><th scope="col">Started</th><th scope="col">Operator</th><th scope="col">Hosts</th><th scope="col">Status</th></tr></thead>

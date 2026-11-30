@@ -60,12 +60,28 @@
         smart_proxy: "{{ capsule[location_name] }}"
         validate_certs: true
         insecure: false
-        force: "{{ mooncrater_force | bool }}"
+        force: true
         setup_insights: true
         setup_remote_execution: true
       delegate_to: localhost
       no_log: true
       register: registration
+
+    - name: Find repository files on the approved target
+      ansible.builtin.find:
+        paths: /etc/yum.repos.d/
+        file_type: file
+        hidden: true
+        recurse: false
+      register: repository_files
+
+    - name: Remove existing repository files before registration
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ repository_files.files }}"
+      loop_control:
+        label: "{{ item.path }}"
 
     - name: Execute the Satellite registration command
       ansible.builtin.shell:

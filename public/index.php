@@ -955,7 +955,7 @@ if (file_exists('import_satellite.php')) {
 
     </div>
     <?php if ($is_admin): ?>
-        <a class="inventory-onboarding-link" href="satellite_onboarding.php" target="_blank" rel="noopener">Satellite Onboarding</a>
+        <a class="inventory-onboarding-link" href="satellite_onboarding.php" target="_blank" rel="noopener">Satellite Server Onboarding</a>
     <?php endif; ?>
     </div>
 

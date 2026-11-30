@@ -130,7 +130,8 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
 $preview = null;
 $failure = '';
 $inventoryInput = '';
-$targetCredentialsAllowed = !empty($_SERVER['HTTPS']) && strcasecmp((string) $_SERVER['HTTPS'], 'off') !== 0;
+$targetCredentialsAllowed = is_file('/etc/mooncrater/onboarding-allow-http')
+    || (!empty($_SERVER['HTTPS']) && strcasecmp((string) $_SERVER['HTTPS'], 'off') !== 0);
 $review = [];
 $needsReregistration = false;
 $previewToken = '';
@@ -269,20 +270,26 @@ $statusLabels = [
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Satellite Onboarding</title>
+    <title>Satellite Server Onboarding</title>
     <link rel="stylesheet" href="assets/css/style.css">
     <style>
         .onboarding { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+        .onboarding:has(.precheck-table) { max-width: 1280px; }
         .onboarding header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
-        .onboarding a { color: #85c1e9; }
+        .onboarding a:not(.btn-header) { color: #85c1e9; }
         .onboarding textarea { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 12px; padding: 12px; background: #17202a; color: #fff; border: 1px solid #566573; }
         .onboarding th, .onboarding td { text-align: left; }
+        .onboarding .precheck-table { table-layout: auto; }
+        .onboarding .precheck-table td { white-space: normal; overflow-wrap: anywhere; }
+        .onboarding .precheck-indicator { text-align: center; }
+        .onboarding .precheck-found { color: #f4d03f; font-size: 1.1rem; font-weight: 700; }
+        .onboarding .precheck-not-found { color: #2ecc71; font-size: 1.1rem; font-weight: 700; }
         .onboarding .error { color: #ffabab; }
     </style>
 </head>
 <body>
 <main class="onboarding">
-    <header><h1>Satellite Onboarding</h1><nav><a href="index.php">← Back to Dashboard</a> · <a href="onboarding_simulations.php">Simulation History</a></nav></header>
+    <header><h1>Satellite Server Onboarding</h1><nav><a href="index.php" class="btn-header">← Back to Dashboard</a> · <a href="onboarding_simulations.php" class="btn-header">Simulation History</a></nav></header>
     <section class="card">
         <h2>Inventory Preview</h2>
         <p>The precheck uses Hammer when configured. Otherwise it checks the last imported Satellite inventory.</p>
@@ -315,17 +322,21 @@ $statusLabels = [
                     <?php if ($needsReregistration): ?>
                         <p><label><input type="checkbox" name="confirm_registered" value="yes" required> I confirm that this selection includes hosts found in Satellite inventory.</label></p>
                     <?php endif; ?>
-                    <?php if (onboardingRegistrationEnabled() && $targetCredentialsAllowed): ?>
-                        <fieldset>
-                            <legend>Target SSH credentials for this registration</legend>
-                            <label>SSH user <input name="target_ssh_user" maxlength="64" autocomplete="off"></label>
-                            <label>SSH password <input type="password" name="target_ssh_password" maxlength="128" autocomplete="new-password"></label>
-                            <p>These credentials apply to all selected hosts.</p>
-                        </fieldset>
-                        <p><label><input type="checkbox" name="confirm_registration" value="yes"> I authorize registration and Host Collection assignment for these targets. Existing hosts in this selection will be re-registered.</label></p>
+                    <?php $registrationEnabled = onboardingRegistrationEnabled(); ?>
+                    <?php if (!$registrationEnabled): ?>
+                        <p id="registration-unavailable">Real Satellite registration is disabled on this server.</p>
+                    <?php elseif (!$targetCredentialsAllowed): ?>
+                        <p id="registration-unavailable">Open the portal over HTTPS to enter target SSH credentials.</p>
+                    <?php endif; ?>
+                    <fieldset<?= !$targetCredentialsAllowed ? ' disabled' : '' ?><?= (!$registrationEnabled || !$targetCredentialsAllowed) ? ' aria-describedby="registration-unavailable"' : '' ?>>
+                        <legend>Target SSH credentials for this registration</legend>
+                        <label>SSH user <input<?= $registrationEnabled ? ' name="target_ssh_user"' : '' ?> maxlength="64" autocomplete="off"></label>
+                        <label>SSH password <input type="password"<?= $registrationEnabled ? ' name="target_ssh_password"' : '' ?> maxlength="128" autocomplete="new-password"></label>
+                        <p>These credentials apply to all selected hosts.</p>
+                    </fieldset>
+                    <?php if ($registrationEnabled && $targetCredentialsAllowed): ?>
+                        <p><label><input type="checkbox" name="confirm_registration" value="yes"> I authorize deleting the existing files in /etc/yum.repos.d/, forcing Satellite registration, and assigning these targets to their Host Collection.</label></p>
                         <button type="submit" name="mode" value="registration">Start Satellite Registration</button>
-                    <?php elseif (onboardingRegistrationEnabled()): ?>
-                        <p>Open the portal over HTTPS to enter target SSH credentials.</p>
                     <?php endif; ?>
                     <button type="submit" name="mode" value="simulation">Start Simulation</button>
                 </form>
@@ -352,8 +363,9 @@ $statusLabels = [
                 <input type="hidden" name="action" value="review">
                 <input type="hidden" name="preview_token" value="<?= htmlspecialchars($previewToken) ?>">
                 <label><input type="checkbox" id="select-all-targets" disabled> Select all</label>
-                <table class="table">
-                    <thead><tr><th scope="col">Select</th><th scope="col">Hostname</th><th scope="col">FQDN</th><th scope="col">Inventory Match</th><th scope="col">Last Check-in</th><th scope="col">Status</th></tr></thead>
+                <div class="table-wrapper">
+                <table class="table precheck-table">
+                    <thead><tr><th scope="col">Select</th><th scope="col">Hostname</th><th scope="col">FQDN</th><th scope="col">Inventory Match</th><th scope="col">Last Check-in</th><th scope="col">Status</th><th scope="col" class="precheck-indicator">Indicator</th></tr></thead>
                     <tbody>
                     <?php foreach ($preview['hosts'] as $host): ?>
                         <tr>
@@ -371,10 +383,20 @@ $statusLabels = [
                             <td><?= htmlspecialchars(implode(', ', $host['matches']) ?: '—') ?></td>
                             <td><?= htmlspecialchars($host['last_checkin'] ?: '—') ?></td>
                             <td><?= htmlspecialchars($statusLabels[$host['status']]) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</td>
+                            <td class="precheck-indicator" aria-hidden="true">
+                                <?php if ($host['status'] === 'registered'): ?>
+                                    <span class="precheck-found">&#9888;&#65038;</span>
+                                <?php elseif ($host['status'] === 'not_found'): ?>
+                                    <span class="precheck-not-found">&#10003;</span>
+                                <?php else: ?>
+                                    —
+                                <?php endif; ?>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                </div>
                 <button type="submit" <?= $preview['errors'] ? 'disabled' : '' ?>>Review Selected Hosts</button>
                 </form>
             <?php endif; ?>

@@ -94,7 +94,7 @@ if ($mode === 'registration') {
                 ['/usr/bin/timeout', '--kill-after=10s', '300s', '/usr/bin/ansible-playbook',
                     '-i', $fqdn . ',', APP_ROOT . '/onboarding/register.yml',
                     '-e', '@' . ONBOARDING_REGISTRATION_PROFILE,
-                    '-e', 'mooncrater_force=' . ($expectedExisting ? 'true' : 'false'), '-e', '@' . $varsFile],
+                    '-e', '@' . $varsFile],
                 [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']],
                 $pipes,
                 '/tmp',

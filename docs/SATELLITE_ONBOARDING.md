@@ -61,10 +61,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now mooncrater-onboarding-local.timer
 ```
 
-Before integrating the customer registration playbook, remove the task that
-prints the generated registration command. Set `no_log: true` on registration
-command generation and execution, install the approved CA, and confirm the
-effect of repository removal and forced registration before allowing a real run.
 ## Real registration from the portal
 
 Real registration is opt-in. The portal requires a live Hammer precheck, a
@@ -98,8 +94,11 @@ Before enabling the worker on a standard installation:
    `/etc/mooncrater/onboarding-registration.enabled` marker, reload systemd,
    and enable `mooncrater-onboarding-registration.timer`.
 
-The bundled playbook preserves existing repository files. It uses forced
-registration only for targets confirmed as already present on Satellite.
+The bundled playbook validates the target hostname and generates the Satellite
+command before removing regular files directly under `/etc/yum.repos.d/`,
+including hidden files. It then runs forced registration for every approved
+target. If registration fails after cleanup, the old repository files will
+already have been removed.
 Logs in the GUI show the outcome per host and the stage that failed.
 
 ### Target credential encryption
