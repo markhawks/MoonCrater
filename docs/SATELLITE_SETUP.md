@@ -91,6 +91,12 @@ Verify the wrapper with `mooncrater-export-ready` using the export key. The port
 timestamped CSVs and imports the selected file. Older exports become historical snapshots.
 The wrapper and bundled script share a daily limit and prevent concurrent export runs.
 
+Use **Compare with Satellite** in the **Live Satellite Diff** section of **Satellite Inventory Management**
+to compare current Satellite hostnames with the MoonCrater inventory through the read-only Hammer connection. The comparison
+shows the last CSV snapshot and separates exact matches, differences and possible aliases.
+Administrators can synchronize selected Satellite-only hosts after a fresh Hammer check. Existing
+inventory records and possible aliases require separate review.
+
 ## 5. Verify the setup
 
 - Confirm the dashboard shows the configured Satellite and Capsules.

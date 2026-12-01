@@ -58,3 +58,9 @@ function satellite_status_from_checkin(
     if ($checkin > $now->modify('+1 hour')) return 'unhealthy';
     return $checkin >= $now->modify("-{$maxAgeDays} days") ? 'active' : 'unhealthy';
 }
+
+function satellite_inventory_is_unhealthy(array $host): bool
+{
+    return in_array($host['status'] ?? 'active', ['active', 'unhealthy'], true)
+        && satellite_status_from_checkin($host['last_checkin'] ?? null) === 'unhealthy';
+}

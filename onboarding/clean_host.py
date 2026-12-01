@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -49,7 +50,7 @@ def matching_hosts(request, hostname, organization_id):
     return rows
 
 
-def clean_host(request, profile, hostname, wait=time.sleep):
+def clean_host(request, profile, hostname, wait=time.sleep, criterion='missing_metadata', cutoff=None):
     organizations = request('/api/organizations', {'search': 'name = ' + json.dumps(profile['satellite_organization'])})['results']
     if len(organizations) != 1 or organizations[0]['name'] != profile['satellite_organization']:
         return 'Satellite organization could not be verified'
@@ -77,16 +78,31 @@ def clean_host(request, profile, hostname, wait=time.sleep):
     detail = request(path, allow_missing=True)
     if detail is None or detail['name'].lower() != hostname or detail['organization_id'] != organization_id:
         return 'Satellite host changed before removal'
-    facet = detail.get('content_facet_attributes')
-    if 'content_view' not in detail or not isinstance(facet, dict) or 'content_view_environments' not in facet:
-        return 'Live Content View could not be verified'
-    if detail['content_view'] or facet.get('content_view') or facet['content_view_environments']:
-        return 'Skipped: Satellite reports a Content View'
+    if criterion == 'missing_metadata':
+        facet = detail.get('content_facet_attributes')
+        if 'content_view' not in detail or not isinstance(facet, dict) or 'content_view_environments' not in facet:
+            return 'Live Content View could not be verified'
+        if detail['content_view'] or facet.get('content_view') or facet['content_view_environments']:
+            return 'Skipped: Satellite reports a Content View'
     subscription = detail.get('subscription_facet_attributes')
     if subscription is not None and (not isinstance(subscription, dict) or 'last_checkin' not in subscription):
         return 'Live Last Check-in could not be verified'
-    if subscription and subscription['last_checkin']:
+    last_checkin = subscription['last_checkin'] if subscription else None
+    if criterion == 'missing_metadata' and last_checkin:
         return 'Skipped: Satellite reports a Last Check-in'
+    if criterion == 'unhealthy' and last_checkin is not None:
+        if not isinstance(last_checkin, str):
+            return 'Live Last Check-in could not be verified'
+        value = last_checkin.strip()
+        if value.upper() not in {'', 'N/A', 'N/D', 'NULL'}:
+            try:
+                checkin = datetime.fromisoformat(value.removesuffix(' UTC') + ('+00:00' if value.endswith(' UTC') else ''))
+            except ValueError:
+                return 'Live Last Check-in could not be verified'
+            if checkin.tzinfo is None or cutoff is None:
+                return 'Live Last Check-in could not be verified'
+            if checkin >= cutoff:
+                return 'Skipped: Satellite reports a recent or future Last Check-in'
 
     removed = request(path, method='DELETE', allow_missing=True)
     for attempt in range(5):
@@ -99,13 +115,17 @@ def clean_host(request, profile, hostname, wait=time.sleep):
 
 def main():
     try:
-        profile_path, hostname = sys.argv[1:]
+        profile_path, hostname, *options = sys.argv[1:]
+        criterion, cutoff = options if options else ('missing_metadata', None)
+        if criterion not in {'missing_metadata', 'unhealthy'}:
+            raise ValueError('Invalid cleaning criterion')
+        cutoff = datetime.fromtimestamp(int(cutoff), timezone.utc) if cutoff is not None else None
         hostname = hostname.lower()
         if len(hostname) > 253 or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*', hostname):
             raise ValueError('Invalid hostname')
         with open(profile_path, encoding='utf-8') as config:
             profile = yaml.safe_load(config)
-        print(clean_host(satellite_api(profile), profile, hostname))
+        print(clean_host(satellite_api(profile), profile, hostname, criterion=criterion, cutoff=cutoff))
     except HTTPError as error:
         print('Satellite denied the request' if error.code in {401, 403} else f'Satellite API returned HTTP {error.code}')
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):

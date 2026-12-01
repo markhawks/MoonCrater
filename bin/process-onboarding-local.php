@@ -51,9 +51,11 @@ if ($mode === 'cleaning') {
     require_once APP_ROOT . '/app/Domain/satellite_cleaning.php';
     foreach (json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR) as $target) {
         $hostname = $target['hostname'] ?? '';
-        $candidate = satellite_cleaning_candidates($pdo)[$hostname] ?? null;
+        $criterion = $target['criterion'] ?? SATELLITE_CLEANING_MISSING;
+        $candidate = in_array($criterion, [SATELLITE_CLEANING_MISSING, SATELLITE_CLEANING_UNHEALTHY], true)
+            ? (satellite_cleaning_candidates($pdo, $criterion)[$hostname] ?? null) : null;
         $state = $candidate && satellite_cleaning_selectable($candidate)
-            ? satellite_cleaning_remove($hostname, ONBOARDING_REGISTRATION_PROFILE)
+            ? satellite_cleaning_remove($hostname, ONBOARDING_REGISTRATION_PROFILE, $criterion)
             : 'Skipped: host is no longer an eligible cleaning candidate';
         $outcome = ['state' => $state];
         if (in_array($state, [SATELLITE_CLEANING_REMOVED, SATELLITE_CLEANING_ABSENT], true)) {
@@ -61,7 +63,7 @@ if ($mode === 'cleaning') {
             $pdo->beginTransaction();
             try {
                 $pdo->exec('LOCK TABLE satellite_import_runs IN SHARE ROW EXCLUSIVE MODE');
-                $outcome['local_removed'] = satellite_cleaning_remove_local_candidate($pdo, $hostname);
+                $outcome['local_removed'] = satellite_cleaning_remove_local_candidate($pdo, $hostname, $criterion);
                 $outcomes[] = $outcome;
                 $save->execute([json_encode($outcomes, JSON_THROW_ON_ERROR), $jobId]);
                 $pdo->commit();

@@ -8,6 +8,7 @@ require_once APP_ROOT . '/onboarding/registration.php';
 $is_admin = true;
 
 $hosts = [];
+$unhealthyHosts = [];
 $job = null;
 $targets = $outcomes = [];
 $removalLog = [];
@@ -24,18 +25,23 @@ if ($isPost) require_csrf();
 
 try {
     $hosts = satellite_cleaning_candidates($pdo);
+    $unhealthyHosts = satellite_cleaning_candidates($pdo, SATELLITE_CLEANING_UNHEALTHY);
     if ($isPost) {
         if (!$cleaningEnabled) throw new InvalidArgumentException('The Satellite worker is disabled.');
+        $criterion = $_POST['criterion'] ?? SATELLITE_CLEANING_MISSING;
+        $candidateLists = [SATELLITE_CLEANING_MISSING => $hosts, SATELLITE_CLEANING_UNHEALTHY => $unhealthyHosts];
+        if (!is_string($criterion) || !isset($candidateLists[$criterion])) throw new InvalidArgumentException('Invalid cleaning list.');
+        $allowedHosts = $candidateLists[$criterion];
         $selected = isset($_POST['single_host']) ? [$_POST['single_host']] : ($_POST['hosts'] ?? []);
         if (!is_array($selected) || !$selected || count($selected) > SATELLITE_CLEANING_MAX_HOSTS) {
             throw new InvalidArgumentException('Select between 1 and ' . SATELLITE_CLEANING_MAX_HOSTS . ' hosts.');
         }
         foreach ($selected as $hostname) {
-            if (!is_string($hostname) || !isset($hosts[$hostname]) || !satellite_cleaning_selectable($hosts[$hostname])) {
+            if (!is_string($hostname) || !isset($allowedHosts[$hostname]) || !satellite_cleaning_selectable($allowedHosts[$hostname])) {
                 throw new InvalidArgumentException('An invalid or protected host was selected. Refresh the list and try again.');
             }
         }
-        $queued = array_map(static fn (string $hostname): array => ['hostname' => $hostname], array_values(array_unique($selected)));
+        $queued = array_map(static fn (string $hostname): array => ['hostname' => $hostname, 'criterion' => $criterion], array_values(array_unique($selected)));
         $insert = $pdo->prepare("INSERT INTO onboarding_simulations (created_by, targets, mode) VALUES (?, CAST(? AS jsonb), 'cleaning') RETURNING id");
         $insert->execute([(string) $_SESSION['username'], json_encode($queued, JSON_THROW_ON_ERROR)]);
         $jobId = (int) $insert->fetchColumn();
@@ -102,25 +108,27 @@ try {
         <h1>Satellite Server Cleaning</h1>
         <nav><a href="index.php" class="btn-header">← Back to Dashboard</a><a href="#removal-log" id="show-removal-log" class="btn-header">Removal Log</a></nav>
     </header>
-    <section class="card" aria-labelledby="cleaning-inventory-title">
-        <h2 class="cleaning-inventory-heading" id="cleaning-inventory-title">Satellite Inventory View</h2>
-        <?php if ($error !== ''): ?>
-            <p role="alert"><?= htmlspecialchars($error) ?></p>
-        <?php endif; ?>
-        <?php if ($hosts || $error === ''): ?>
-            <p><?= count($hosts) ?> host(s) with both Content View and Last Check-in missing.</p>
-            <?php if ($cleaningEnabled): ?>
-                <p>Select up to <?= SATELLITE_CLEANING_MAX_HOSTS ?> hosts. The worker checks each host on Satellite before removal and verifies the result afterwards.</p>
-            <?php else: ?>
-                <p>The Satellite worker must be enabled to remove hosts.</p>
+    <?php if ($error !== ''): ?><p role="alert"><?= htmlspecialchars($error) ?></p><?php endif; ?>
+    <?php if ($hosts || $unhealthyHosts || $error === ''): ?>
+        <p><?= $cleaningEnabled ? 'Select up to ' . SATELLITE_CLEANING_MAX_HOSTS . ' hosts per job. The worker checks each host on Satellite before removal and verifies the result afterwards.' : 'The Satellite worker must be enabled to remove hosts.' ?></p>
+        <?php foreach ([
+            SATELLITE_CLEANING_MISSING => ['Satellite Inventory View', $hosts, 'with both Content View and Last Check-in missing'],
+            SATELLITE_CLEANING_UNHEALTHY => ['Unhealthy Satellite Hosts', $unhealthyHosts, 'flagged as unhealthy by the dashboard'],
+        ] as $criterion => [$title, $candidateHosts, $description]): ?>
+        <section class="card" aria-labelledby="cleaning-<?= $criterion ?>-title">
+            <h2 class="cleaning-inventory-heading" id="cleaning-<?= $criterion ?>-title"><?= htmlspecialchars($title) ?></h2>
+            <p><?= count($candidateHosts) ?> host(s) <?= htmlspecialchars($description) ?>.</p>
+            <?php if ($criterion === SATELLITE_CLEANING_UNHEALTHY): ?>
+                <p>Satellite must confirm a missing Last Check-in or one older than <?= SATELLITE_CHECKIN_MAX_AGE_DAYS ?> days before removal.</p>
             <?php endif; ?>
-            <form method="post" class="cleaning-form" id="cleaning-form">
+            <form method="post" class="cleaning-form">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
-                <?php if ($cleaningEnabled && $hosts): ?>
+                <input type="hidden" name="criterion" value="<?= $criterion ?>">
+                <?php if ($cleaningEnabled && $candidateHosts): ?>
                     <div><button type="submit" class="btn-header cleaning-remove" name="remove_selected" value="1">Remove Selected from Satellite</button></div>
                 <?php endif; ?>
             <div class="table-wrapper">
-                <table class="table" aria-labelledby="cleaning-inventory-title">
+                <table class="table" aria-labelledby="cleaning-<?= $criterion ?>-title">
                     <thead>
                         <tr>
                             <th scope="col">Select</th>
@@ -136,7 +144,7 @@ try {
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach (array_values($hosts) as $index => $host): ?>
+                        <?php foreach (array_values($candidateHosts) as $index => $host): ?>
                             <?php $selectable = $cleaningEnabled && satellite_cleaning_selectable($host); ?>
                             <tr>
                                 <td><input type="checkbox" name="hosts[]" value="<?= htmlspecialchars($host['hostname']) ?>" aria-label="Select <?= htmlspecialchars($host['hostname']) ?>" <?= $selectable ? '' : 'disabled' ?>></td>
@@ -145,9 +153,9 @@ try {
                                 <td><?= htmlspecialchars($host['os'] ?: 'N/A') ?></td>
                                 <td><?= htmlspecialchars($host['ip'] ?: 'N/A') ?></td>
                                 <td class="kernel-cell"><?= htmlspecialchars($host['kernel'] ?: 'N/A') ?></td>
-                                <td>N/A</td>
+                                <td><?= htmlspecialchars($criterion === SATELLITE_CLEANING_MISSING ? 'N/A' : (trim($host['content_view_environment'] ?? '') ?: 'N/A')) ?></td>
                                 <td><span class="cleaning-location">📍 <?= htmlspecialchars($host['location'] ?: 'N/A') ?></span></td>
-                                <td class="cleaning-missing"><span aria-hidden="true">✕</span> N/A</td>
+                                <td class="cleaning-missing"><span aria-hidden="true">✕</span> <?= htmlspecialchars($criterion === SATELLITE_CLEANING_MISSING ? 'N/A' : (trim($host['last_checkin'] ?? '') ?: 'N/A')) ?></td>
                                 <td>
                                     <?php if ($selectable): ?>
                                         <button type="submit" class="btn-header cleaning-remove" name="single_host" value="<?= htmlspecialchars($host['hostname']) ?>">Remove</button>
@@ -155,15 +163,16 @@ try {
                                 </td>
                             </tr>
                         <?php endforeach; ?>
-                        <?php if (!$hosts): ?>
+                        <?php if (!$candidateHosts): ?>
                             <tr><td colspan="10">No matching hosts.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
             </form>
-        <?php endif; ?>
-    </section>
+        </section>
+        <?php endforeach; ?>
+    <?php endif; ?>
     <?php if ($job): ?>
         <section class="card" id="cleaning-results">
             <div class="cleaning-results-heading">
@@ -234,7 +243,7 @@ try {
         }
     });
 
-    document.getElementById('cleaning-form')?.addEventListener('submit', event => {
+    document.querySelectorAll('.cleaning-form').forEach(form => form.addEventListener('submit', event => {
         const button = event.submitter;
         if (button?.name === 'single_host') {
             if (!confirm('Remove ' + button.value + ' from Satellite?')) event.preventDefault();
@@ -247,7 +256,7 @@ try {
         } else if (!confirm('Remove ' + count + ' selected host(s) from Satellite?')) {
             event.preventDefault();
         }
-    });
+    }));
     <?php if (!$isPost && $job && !$job['completed_at']): ?>
     setInterval(() => {
         if (!removalLog.open && !document.getElementById('changelog-modal').open) window.location.reload();

@@ -121,6 +121,10 @@ the corresponding stale record from the current MoonCrater inventory and keeps
 the verified event in the removal log. Operational imports ignore records for
 those hosts in dated CSVs generated before the removal was verified.
 
+The **Unhealthy Satellite Hosts** table follows the dashboard's Unhealthy count.
+Removal from this table requires a live missing check-in or a check-in older than
+the dashboard's threshold. The host can have an assigned Content View.
+
 ### Target credential encryption
 
 Before enabling registration, generate a dedicated RSA 3072-bit key pair on

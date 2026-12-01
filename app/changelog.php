@@ -3,7 +3,10 @@ declare(strict_types=1);
 
 return [
     'Unreleased' => [
-        'changes' => [],
+        'changes' => [
+            'Added a Server Cleaning table for dashboard Unhealthy hosts, with live Last Check-in verification before removal.',
+            'Added Live Satellite Diff directly in Satellite Inventory Management, with exact hostname comparison, possible alias detection, and selective synchronization to MoonCrater.',
+        ],
     ],
     '1.55' => [
         'date' => '2026-12-01',

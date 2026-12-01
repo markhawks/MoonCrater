@@ -4,6 +4,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/inventory.php';
 
 const SATELLITE_CLEANING_MAX_HOSTS = 20;
+const SATELLITE_CLEANING_MISSING = 'missing_metadata';
+const SATELLITE_CLEANING_UNHEALTHY = 'unhealthy';
 const SATELLITE_CLEANING_REMOVED = 'Removed and verified in Satellite';
 const SATELLITE_CLEANING_ABSENT = 'Already absent in Satellite';
 const SATELLITE_CLEANING_LOG_PAGE_SIZE = 50;
@@ -42,10 +44,30 @@ function satellite_cleaning_removal_log(PDO $pdo, int $page): array
     return [$rows, $total > $page * SATELLITE_CLEANING_LOG_PAGE_SIZE, $total];
 }
 
-function satellite_cleaning_candidates(PDO $pdo): array
+function satellite_cleaning_candidates(PDO $pdo, string $criterion = SATELLITE_CLEANING_MISSING): array
 {
+    if ($criterion === SATELLITE_CLEANING_UNHEALTHY) {
+        $infrastructure = $inventory = [];
+        $rows = $pdo->query('SELECT hostname, os, ip, kernel, location, content_view_environment, last_checkin, role, status FROM inventory_satellite');
+        foreach ($rows as $host) {
+            $key = normalize_hostname($host['hostname']);
+            $inventory[$key] = $host;
+            if (in_array($host['role'], ['satellite', 'capsule'], true)) $infrastructure[$key] = true;
+        }
+        $excluded = array_fill_keys($pdo->query("SELECT lower(trim(hostname)) FROM inventory_external WHERE status IN ('excluded', 'decommissioned')")->fetchAll(PDO::FETCH_COLUMN), true);
+        $candidates = [];
+        foreach ($inventory as $key => $host) {
+            $name = $host['hostname'];
+            if ($host['role'] === 'host' && !isset($infrastructure[$key]) && !isset($excluded[$key])
+                && !isset($excluded[strtolower(trim($name))]) && satellite_inventory_is_unhealthy($host)) {
+                $candidates[$name] = $host;
+            }
+        }
+        ksort($candidates, SORT_NATURAL | SORT_FLAG_CASE);
+        return $candidates;
+    }
     $rows = $pdo->query('
-        SELECT hostname, os, ip, kernel, location, role
+        SELECT hostname, os, ip, kernel, location, role, content_view_environment, last_checkin
         FROM inventory_satellite
         WHERE role = \'host\' AND ' . SATELLITE_CLEANING_MISSING_FIELDS . '
         ORDER BY lower(hostname), hostname
@@ -53,8 +75,15 @@ function satellite_cleaning_candidates(PDO $pdo): array
     return array_column($rows, null, 'hostname');
 }
 
-function satellite_cleaning_remove_local_candidate(PDO $pdo, string $hostname): bool
+function satellite_cleaning_remove_local_candidate(PDO $pdo, string $hostname, string $criterion = SATELLITE_CLEANING_MISSING): bool
 {
+    if ($criterion === SATELLITE_CLEANING_UNHEALTHY) {
+        $host = satellite_cleaning_candidates($pdo, $criterion)[$hostname] ?? null;
+        if (!$host) return false;
+        $delete = $pdo->prepare("DELETE FROM inventory_satellite WHERE hostname = ? AND role = 'host' AND status = ? AND last_checkin IS NOT DISTINCT FROM ?");
+        $delete->execute([$hostname, $host['status'], $host['last_checkin']]);
+        return $delete->rowCount() === 1;
+    }
     $delete = $pdo->prepare("DELETE FROM inventory_satellite WHERE hostname = ? AND role = 'host' AND " . SATELLITE_CLEANING_MISSING_FIELDS);
     $delete->execute([$hostname]);
     return $delete->rowCount() === 1;
@@ -81,11 +110,12 @@ function satellite_cleaning_selectable(array $host): bool
         && !filter_var($host['hostname'], FILTER_VALIDATE_IP);
 }
 
-function satellite_cleaning_remove(string $hostname, string $profile): string
+function satellite_cleaning_remove(string $hostname, string $profile, string $criterion = SATELLITE_CLEANING_MISSING): string
 {
+    $cutoff = (new DateTimeImmutable())->modify('-' . SATELLITE_CHECKIN_MAX_AGE_DAYS . ' days')->getTimestamp();
     $process = proc_open([
         '/usr/bin/timeout', '75s', '/usr/bin/python3', '-B',
-        APP_ROOT . '/onboarding/clean_host.py', $profile, $hostname,
+        APP_ROOT . '/onboarding/clean_host.py', $profile, $hostname, $criterion, (string) $cutoff,
     ], [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
     if (!is_resource($process)) return 'Satellite request could not start';
 

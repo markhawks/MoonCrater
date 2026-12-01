@@ -1,8 +1,7 @@
 <?php
 declare(strict_types=1);
 
-/** Return null only when the live profile has not been provisioned. */
-function onboardingHammerInventory(array $hostnames): ?array
+function onboardingHammerProfile(): ?array
 {
     $path = '/etc/mooncrater/onboarding-hammer.json';
     if (!file_exists($path)) return null;
@@ -15,6 +14,15 @@ function onboardingHammerInventory(array $hostnames): ?array
         || !is_string($user) || !preg_match('/\A[a-z_][a-z0-9_-]*\z/i', $user)) {
         throw new RuntimeException('Invalid Hammer SSH profile.');
     }
+    return [$user, $host];
+}
+
+/** Return null only when the live profile has not been provisioned. */
+function onboardingHammerInventory(array $hostnames): ?array
+{
+    $profile = onboardingHammerProfile();
+    if ($profile === null) return null;
+    [$user, $host] = $profile;
     $records = [];
     $hostnames = array_values(array_unique($hostnames));
     $batch = [];
@@ -37,7 +45,18 @@ function onboardingHammerInventory(array $hostnames): ?array
     return $records;
 }
 
+function onboardingHammerList(): ?array
+{
+    $profile = onboardingHammerProfile();
+    return $profile === null ? null : onboardingHammerRequest($profile[0], $profile[1], 'mooncrater-host-list', '');
+}
+
 function onboardingHammerBatch(string $user, string $host, array $batch): array
+{
+    return onboardingHammerRequest($user, $host, 'mooncrater-host-search', implode("\n", $batch) . "\n");
+}
+
+function onboardingHammerRequest(string $user, string $host, string $command, string $input): array
 {
     $process = proc_open([
         '/usr/bin/timeout', '20s', '/usr/bin/ssh', '-F', '/dev/null',
@@ -46,17 +65,16 @@ function onboardingHammerBatch(string $user, string $host, array $batch): array
         '-o', 'IdentitiesOnly=yes', '-i', PHP_SAPI === 'cli'
             ? (getenv('MOONCRATER_HAMMER_KEY') ?: '/etc/mooncrater/onboarding_ssh_key')
             : '/etc/mooncrater/onboarding_ssh_key',
-        $user . '@' . $host, 'mooncrater-host-search',
+        $user . '@' . $host, $command,
     ], [['pipe', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
     if (!is_resource($process)) throw new RuntimeException('Unable to start Hammer SSH lookup.');
-    $input = implode("\n", $batch) . "\n";
-    $written = fwrite($pipes[0], $input);
+    $written = $input === '' ? 0 : fwrite($pipes[0], $input);
     fclose($pipes[0]);
     $output = stream_get_contents($pipes[1], 8 * 1024 * 1024 + 1);
     fclose($pipes[1]);
     $exitCode = proc_close($process);
     if ($written !== strlen($input) || $exitCode !== 0 || !is_string($output) || strlen($output) > 8 * 1024 * 1024) {
-        throw new RuntimeException('Hammer search failed. Check SSH and the Satellite wrapper version.');
+        throw new RuntimeException('Hammer lookup failed. Check SSH and the Satellite wrapper version.');
     }
     return parseOnboardingHammerHosts($output);
 }

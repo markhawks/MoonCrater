@@ -245,7 +245,7 @@ foreach ($sat_lookup as $key => $sat_data) {
         if (!str_contains($hostname, '.') || filter_var($hostname, FILTER_VALIDATE_IP) || !is_valid_hostname($hostname)) {
             $anomalyHosts['fqdn'][$key] = true;
         }
-        if (satellite_status_from_checkin($sat_data['last_checkin'] ?? null) === 'unhealthy') {
+        if (satellite_inventory_is_unhealthy($sat_data)) {
             $anomalyHosts['unhealthy'][$key] = true;
         }
         $sat_major = detect_os_major($sat_data['os'] ?? '');

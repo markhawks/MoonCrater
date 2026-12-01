@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 require __DIR__ . '/../app/bootstrap.php';
 $currentUser = require_login($pdo);
+header('Cache-Control: no-store');
 require_once APP_ROOT . '/app/Domain/satellite_export.php';
 require_once APP_ROOT . '/app/Domain/satellite_import.php';
 require_once APP_ROOT . '/app/Domain/inventory_csv.php';
+require_once APP_ROOT . '/app/Domain/satellite_live_diff.php';
 $is_admin = ($currentUser['role'] ?? '') === 'admin';
 $inventoryFilters = inventory_dashboard_filter_params($_GET);
 $filterQuery = $inventoryFilters ? '?' . http_build_query($inventoryFilters) : '';
@@ -15,11 +17,60 @@ $message = $_SESSION['satellite_export_message'] ?? '';
 unset($_SESSION['satellite_export_message']);
 $exports = $imported = [];
 $error = '';
-$isImport = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
-if ($isImport) {
+$isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
+$diffAction = $_POST['action'] ?? '';
+$isDiffPost = $isPost && in_array($diffAction, ['compare', 'sync'], true);
+$isImport = $isPost && !$isDiffPost;
+if ($isPost) {
     require_admin($pdo);
     require_csrf();
 }
+
+$diffLabels = ['satellite' => 'Only on Satellite', 'mooncrater' => 'Only in MoonCrater', 'both' => 'Present in both'];
+$diffView = $_GET['diff_view'] ?? '';
+if (!is_string($diffView) || !isset($diffLabels[$diffView])) $diffView = '';
+$diffUrl = static function (string $view = '') use ($inventoryFilters): string {
+    $query = $inventoryFilters + ($view === '' ? [] : ['diff_view' => $view]);
+    return 'satellite_inventory.php' . ($query ? '?' . http_build_query($query) : '') . '#live-satellite-diff';
+};
+$diffPageUrl = $diffUrl($diffView);
+$diffComparison = $_SESSION['satellite_live_diff'] ?? null;
+$diffNotice = $_SESSION['satellite_live_diff_notice'] ?? '';
+unset($_SESSION['satellite_live_diff_notice']);
+$diffError = '';
+if ($isDiffPost) {
+    try {
+        if ($diffAction === 'sync') {
+            $names = $_POST['hosts'] ?? [];
+            if (!$diffComparison || !is_array($names)) throw new InvalidArgumentException('Run a comparison and choose hosts to sync.');
+            $result = satellite_diff_sync($pdo, $names, $diffComparison);
+            audit_event('satellite.diff.sync', $result);
+            $diffNotice = sprintf('%d host(s) synced to MoonCrater. %d skipped because the live or local inventory changed.', count($result['synced']), count($result['skipped']));
+            unset($_SESSION['satellite_live_diff']);
+            $diffComparison = null;
+        }
+        $remote = onboardingHammerList();
+        if ($remote === null) throw new RuntimeException('Live Hammer is not configured.');
+        $_SESSION['satellite_live_diff'] = satellite_diff_compare($pdo, $remote);
+        $_SESSION['satellite_live_diff_notice'] = $diffNotice;
+        header('Location: ' . $diffPageUrl, true, 303);
+        exit;
+    } catch (InvalidArgumentException $e) {
+        http_response_code(422);
+        $diffError = $e->getMessage();
+    } catch (RuntimeException | JsonException $e) {
+        error_log('Live Satellite diff failed: ' . $e->getMessage());
+        http_response_code(502);
+        $diffError = 'Unable to refresh the live Satellite comparison. Check the Hammer connection and try again.';
+    }
+}
+
+$diffGroups = $diffComparison['groups'] ?? [];
+$diffVisible = $diffView === ''
+    ? ['satellite' => $diffGroups['satellite'] ?? [], 'mooncrater' => $diffGroups['mooncrater'] ?? []]
+    : [$diffView => $diffGroups[$diffView] ?? []];
+$diffCanSync = array_filter($diffVisible['satellite'] ?? [], 'satellite_diff_can_sync') !== [];
+$diffFormatDate = static fn (string $value): string => (new DateTimeImmutable($value))->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('Y-m-d H:i:s T');
 
 if ($is_admin) {
     try {
@@ -83,6 +134,12 @@ if ($is_admin) {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Satellite Inventory Management</title>
     <link rel="stylesheet" href="assets/css/style.css">
+    <style>
+        .live-diff-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+        .live-diff-tabs [aria-current] { background: rgba(155,89,182,.24); }
+        .live-diff-dates { display: flex; gap: 12px 24px; flex-wrap: wrap; }
+        .live-diff-table-form { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+    </style>
 </head>
 <body>
 <main class="onboarding-page">
@@ -130,6 +187,7 @@ if ($is_admin) {
             </table>
         </div>
     </section>
+    <?php require APP_ROOT . '/app/View/satellite_live_diff.php'; ?>
     <section class="card" id="upload-inventory">
         <h2>Upload Inventory CSV</h2>
         <?php if (isset($_GET['import_success'])): ?>

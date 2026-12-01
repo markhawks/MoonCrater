@@ -4,6 +4,9 @@ All notable changes to MoonCrater are documented here. Dates use the ISO `YYYY-M
 
 ## [Unreleased]
 
+- Added a Server Cleaning table for dashboard Unhealthy hosts, with live Last Check-in verification before removal.
+- Added Live Satellite Diff directly in Satellite Inventory Management, with exact hostname comparison, possible alias detection, and selective synchronization to MoonCrater.
+
 ## [1.55] - 2026-12-01
 
 - Reorganized Satellite Server Onboarding into three guided steps, with status icons in the precheck and selection review below the results.
