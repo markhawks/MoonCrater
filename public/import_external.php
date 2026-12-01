@@ -135,12 +135,12 @@ try {
             'updated' => $updatedCount,
             'skipped' => $skippedCount,
         ]);
-        header('Location: settings.php?' . http_build_query([
+        header('Location: satellite_inventory.php?' . http_build_query([
             'external_success' => $importedCount,
             'external_inserted' => $insertedCount,
             'external_updated' => $updatedCount,
             'external_skipped' => $skippedCount,
-        ]) . '#inventory-data', true, 303);
+        ]) . '#upload-inventory', true, 303);
         exit;
     }
 

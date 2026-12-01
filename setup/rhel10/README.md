@@ -8,11 +8,12 @@ development and production. The target server needs access to its enabled RHEL p
 
 ## Fresh installation from RPM
 
-Download the unsigned RPM from the [MoonCrater 1.54 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.54).
+Obtain the unsigned RPM and its SHA-256 file from the [MoonCrater 1.55 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) or build them locally.
 On RHEL 10.3 with package repositories enabled:
 
 ```bash
-sudo dnf install ./mooncrater-1.54-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 
@@ -62,10 +63,9 @@ certificate source.
 
 ## Updating an existing installation
 
-If an installation uses live Hammer prechecks, deploy the
-[Satellite wrapper and configuration](../satellite/README.md#onboarding-precheck-with-hammer)
-before upgrading MoonCrater to 1.54. For first-time setups, use the
-[`onboarding-hammer.json` example](onboarding-hammer.json.example).
+Review the [Satellite installation and configuration how-to](../../docs/SATELLITE_SETUP.md)
+when upgrading a deployment with Hammer, registration or cleaning. To use the new inventory
+management page with remote CSVs, install the export wrapper from this release on Satellite.
 
 For future RPM updates, run `setup/rhel10/update-rpm.sh` as root with a local
 RPM path or a MoonCrater GitHub release asset URL and the independently
@@ -88,18 +88,18 @@ For a server behind a proxy, create the root-owned file
 entries, one per line, without shell quotes or `export`. Both the RPM download
 and DNF inherit these settings. DNF also honors its system configuration.
 
-For an RPM-managed server upgrading from 1.53 to 1.54, back up PostgreSQL,
-install the new RPM, and apply the additive onboarding migrations:
+For a manual RPM upgrade to 1.55, back up PostgreSQL, verify the RPM checksum,
+install the package and apply any pending migrations:
 
 ```bash
-sudo dnf upgrade ./mooncrater-1.54-1.el10.noarch.rpm
+sudo dnf upgrade ./mooncrater-1.55-1.el10.noarch.rpm
 sudo php /opt/mooncrater/bin/migrate.php --apache-env
 sudo apachectl configtest
 sudo systemctl reload php-fpm httpd
 ```
 
-For the optional Hammer precheck configuration, see
-[Satellite Onboarding](../../docs/SATELLITE_ONBOARDING.md).
+On Git-managed upgrades enabling Server Cleaning, install `python3-pyyaml` on
+the MoonCrater host. The RPM and the fresh Git installer include this dependency.
 
 Pull the desired release into the original Git clone, then run the dedicated updater:
 
@@ -143,3 +143,19 @@ Optional update variables:
 | `MOONCRATER_BACKUP_DIR` | `/opt/mooncrater/var/backups` |
 | `MOONCRATER_HEALTH_URL` | `http://127.0.0.1/` |
 | `MOONCRATER_ALLOW_DIRTY_SOURCE` | `no` |
+
+## Build the RPM from a clean Git ref
+
+Install `rpm-build`, then build from a reviewed commit or release tag. The archive prefix must
+match the version in the spec. The example builds 1.55 for RHEL 10 without including local data:
+
+```bash
+topdir=$(mktemp -d)
+mkdir -p "$topdir/SOURCES" dist/rpm
+git archive --format=tar.gz --prefix=mooncrater-1.55/ --output="$topdir/SOURCES/mooncrater-1.55.tar.gz" v1.55
+rpmbuild -bb --define "_topdir $topdir" --define 'dist .el10' setup/rpm/mooncrater.spec
+rpm_file=mooncrater-1.55-1.el10.noarch.rpm
+cp "$topdir/RPMS/noarch/$rpm_file" dist/rpm/
+(cd dist/rpm && sha256sum "$rpm_file" > "$rpm_file.sha256" && sha256sum -c "$rpm_file.sha256")
+rpm -qpl "dist/rpm/$rpm_file"
+```

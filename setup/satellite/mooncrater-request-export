@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IFS= read -r script < /etc/mooncrater-satellite-export-trigger.conf
+[[ $script == /* && -f $script && -r $script && -O $script ]]
+
+export_is_running() {
+    local proc program argument
+    systemctl is-active --quiet "$unit" && return 0
+    flock -n /run/lock/mooncrater-satellite-inventory-export.lock true || return 0
+
+    # Also detect exporters started before the shared lock was installed.
+    for proc in /proc/[0-9]*; do
+        [[ -r $proc/cmdline ]] || continue
+        if ! { IFS= read -rd '' program && IFS= read -rd '' argument; } 2>/dev/null < "$proc/cmdline"; then
+            continue
+        fi
+        [[ ${program##*/} == bash || ${program##*/} == sh ]] || continue
+        if [[ $argument == -- ]]; then
+            { IFS= read -rd '' && IFS= read -rd '' && IFS= read -rd '' argument; } 2>/dev/null < "$proc/cmdline" || continue
+        fi
+        [[ $argument == "$script" ]] && return 0
+        if [[ $argument != /* && ${argument##*/} == "${script##*/}" ]]; then
+            [[ $(readlink -f -- "$proc/cwd/$argument" 2>/dev/null || :) == "$script" ]] && return 0
+        fi
+    done
+    return 1
+}
+
+case ${SSH_ORIGINAL_COMMAND:-} in
+    mooncrater-export-ready)
+        printf 'ready\n'
+        ;;
+    mooncrater-export-list)
+        for file in "${script%/*}"/export_satellite_completo-*.csv; do
+            name=${file##*/}
+            if [[ -f $file && ! -L $file && -s $file && $name =~ ^export_satellite_completo-[0-9]{8}(-[0-9]{4})?\.csv$ ]]; then
+                printf '%s\n' "$name"
+            fi
+        done
+        ;;
+    'mooncrater-export-read '*)
+        name=${SSH_ORIGINAL_COMMAND#mooncrater-export-read }
+        [[ $name =~ ^export_satellite_completo-[0-9]{8}(-[0-9]{4})?\.csv$ ]]
+        file=${script%/*}/$name
+        [[ -f $file && ! -L $file && -s $file ]]
+        exec /usr/bin/cat -- "$file"
+        ;;
+    mooncrater-export-start)
+        unit=mooncrater-satellite-export-request.service
+        if export_is_running; then
+            printf 'running\n'
+            exit 0
+        fi
+        today=$(date +%d%m%Y)
+        for daily_export in "${script%/*}"/export_satellite_completo-"$today"-[0-9][0-9][0-9][0-9].csv; do
+            if [[ -f $daily_export && -s $daily_export ]]; then
+                printf 'already_exported\n'
+                exit 0
+            fi
+        done
+        if systemd-run --quiet --collect --unit="$unit" /usr/bin/bash -- "$script"; then
+            printf 'started\n'
+        elif export_is_running; then
+            printf 'running\n'
+        else
+            exit 1
+        fi
+        ;;
+    *) exit 1 ;;
+esac

@@ -4,6 +4,10 @@ MoonCrater can receive timestamped Satellite exports over SSH and process its in
 minutes. Files are ordered by the timestamp in their name. Older files populate Migration Trends;
 the newest file is also reconciled against the current operational inventory.
 
+MoonCrater 1.55 adds **Satellite Inventory Management** with manual export requests, a list of
+completed CSVs on Satellite, and direct imports. Follow the [Satellite how-to](../../docs/SATELLITE_SETUP.md)
+to configure the optional web controls alongside the scheduled feed.
+
 ## 1. Install or update the MoonCrater server
 
 The RHEL 10 installer and updater automatically create:
@@ -110,7 +114,7 @@ The Satellite exporter also works with MoonCrater 1.51 installed via RPM. Comple
 the [MoonCrater server setup](../rhel10/README.md) before configuring SSH delivery.
 ## Onboarding precheck with Hammer
 
-MoonCrater 1.54 queries SSH command `mooncrater-host-search` with a list of
+MoonCrater 1.55 queries SSH command `mooncrater-host-search` with a list of
 hostnames on standard input. Install the updated wrapper before upgrading
 MoonCrater. Copy these files from the release to the Satellite server:
 
@@ -154,3 +158,31 @@ printf '%s\n' host.example.test |
 
 A known host returns an English JSON object inside the array. A successful
 search with no matches returns an empty array.
+
+## On-demand inventory export
+
+Install `mooncrater-request-export` on Satellite as a root-owned executable
+at `/usr/local/sbin/mooncrater-request-export`. Put the absolute path of the
+existing root-owned export script on one line in the root-owned file
+`/etc/mooncrater-satellite-export-trigger.conf`.
+
+Provision a separate SSH key readable by Apache at
+`/etc/mooncrater/inventory-export-ssh-key` with mode `0600`. On Satellite,
+authorize its public key for the account in `onboarding-hammer.json` using
+`restrict,command="/usr/local/sbin/mooncrater-request-export"`. The wrapper
+requires an account authorized to start system services. It accepts a readiness
+check (`mooncrater-export-ready`), an export request (`mooncrater-export-start`),
+and requests to list and read finalized inventory CSVs.
+
+The **Satellite Inventory Management** link on the dashboard opens the page for
+listing and importing finalized CSVs. The **Generate Satellite Inventory CSV** button
+asks for confirmation and starts the existing script asynchronously. If an
+export is running, the dashboard reports it and leaves that run in progress.
+The bundled exporter takes an exclusive lock on
+`/run/lock/mooncrater-satellite-inventory-export.lock`. Custom exporters should
+take the same lock so scheduled and manual runs can share it.
+The wrapper and bundled exporter skip the run when the export directory already
+contains a nonempty final CSV for the current date on Satellite.
+Transfer and import follow the
+deployment's existing CSV workflow. Export messages are available on Satellite
+via `journalctl -u mooncrater-satellite-export-request.service`.

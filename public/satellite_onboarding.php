@@ -6,6 +6,7 @@ require_once APP_ROOT . '/onboarding/hammer.php';
 require_once APP_ROOT . '/onboarding/registration.php';
 require_once APP_ROOT . '/app/Domain/inventory.php';
 require_admin($pdo);
+$is_admin = true;
 
 function onboardingGetentHosts(string $query, float $deadline): array
 {
@@ -185,7 +186,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?
                     $statement->execute([(string) $_SESSION['username'], json_encode($review, JSON_THROW_ON_ERROR), $realRegistration ? 'registration' : 'simulation', $sealedCredentials]);
                     $jobId = (int) $statement->fetchColumn();
                     unset($_SESSION['satellite_onboarding_preview']);
-                    header('Location: onboarding_simulations.php?job=' . $jobId, true, 303);
+                    $quiet = $realRegistration && ($_POST['quiet_registration'] ?? '') === '1';
+                    header('Location: onboarding_history.php?job=' . $jobId . ($quiet ? '&quiet=1' : ''), true, 303);
                     exit;
                 } catch (PDOException $e) {
                     error_log('Onboarding simulation creation failed: ' . $e->getMessage());
@@ -273,12 +275,12 @@ $statusLabels = [
     <title>Satellite Server Onboarding</title>
     <link rel="stylesheet" href="assets/css/style.css">
     <style>
-        .onboarding { max-width: 960px; margin: 24px auto; padding: 0 16px; }
-        .onboarding:has(.precheck-table) { max-width: 1280px; }
         .onboarding header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
         .onboarding a:not(.btn-header) { color: #85c1e9; }
         .onboarding textarea { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 12px; padding: 12px; background: #17202a; color: #fff; border: 1px solid #566573; }
         .onboarding th, .onboarding td { text-align: left; }
+        .onboarding .precheck-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+        .onboarding .precheck-form > button { justify-self: start; }
         .onboarding .precheck-table { table-layout: auto; }
         .onboarding .precheck-table td { white-space: normal; overflow-wrap: anywhere; }
         .onboarding .precheck-indicator { text-align: center; }
@@ -288,11 +290,12 @@ $statusLabels = [
     </style>
 </head>
 <body>
-<main class="onboarding">
-    <header><h1>Satellite Server Onboarding</h1><nav><a href="index.php" class="btn-header">← Back to Dashboard</a> · <a href="onboarding_simulations.php" class="btn-header">Simulation History</a></nav></header>
+<main class="onboarding-page onboarding">
+    <?php require APP_ROOT . '/app/View/product_header.php'; ?>
+    <header><h1>Satellite Server Onboarding</h1><nav><a href="index.php" class="btn-header">← Back to Dashboard</a> · <a href="onboarding_history.php" class="btn-header">Onboarding History</a></nav></header>
     <section class="card">
-        <h2>Inventory Preview</h2>
-        <p>The precheck uses Hammer when configured. Otherwise it checks the last imported Satellite inventory.</p>
+        <h2>1. Validate Inventory</h2>
+        <p>Enter the hosts you want to onboard and click <strong>Validate Inventory</strong>. The precheck uses Hammer when configured and falls back to the last imported Satellite inventory otherwise.</p>
         <form method="post">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
             <label for="inventory">One hostname per line, an INI [targets] group, or site|asset|hostname</label>
@@ -303,48 +306,10 @@ $statusLabels = [
     <?php if ($failure !== ''): ?>
         <p class="error" role="alert"><?= htmlspecialchars($failure) ?></p>
     <?php endif; ?>
-    <?php if ($review): ?>
-        <section class="card">
-            <h2>Review Selection</h2>
-            <p><?= count($review) ?> selected host(s).</p>
-            <ul>
-                <?php foreach ($review as $host): ?>
-                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?> · <?= htmlspecialchars($statusLabels[$host['status']]) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
-                <?php endforeach; ?>
-            </ul>
-                <form method="post">
-                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
-                    <input type="hidden" name="action" value="confirm">
-                    <input type="hidden" name="preview_token" value="<?= htmlspecialchars($previewToken) ?>">
-                    <?php foreach ($review as $host): ?>
-                        <input type="hidden" name="targets[]" value="<?= htmlspecialchars($host['hostname']) ?>">
-                    <?php endforeach; ?>
-                    <?php if ($needsReregistration): ?>
-                        <p><label><input type="checkbox" name="confirm_registered" value="yes" required> I confirm that this selection includes hosts found in Satellite inventory.</label></p>
-                    <?php endif; ?>
-                    <?php $registrationEnabled = onboardingRegistrationEnabled(); ?>
-                    <?php if (!$registrationEnabled): ?>
-                        <p id="registration-unavailable">Real Satellite registration is disabled on this server.</p>
-                    <?php elseif (!$targetCredentialsAllowed): ?>
-                        <p id="registration-unavailable">Open the portal over HTTPS to enter target SSH credentials.</p>
-                    <?php endif; ?>
-                    <fieldset<?= !$targetCredentialsAllowed ? ' disabled' : '' ?><?= (!$registrationEnabled || !$targetCredentialsAllowed) ? ' aria-describedby="registration-unavailable"' : '' ?>>
-                        <legend>Target SSH credentials for this registration</legend>
-                        <label>SSH user <input<?= $registrationEnabled ? ' name="target_ssh_user"' : '' ?> maxlength="64" autocomplete="off"></label>
-                        <label>SSH password <input type="password"<?= $registrationEnabled ? ' name="target_ssh_password"' : '' ?> maxlength="128" autocomplete="new-password"></label>
-                        <p>These credentials apply to all selected hosts.</p>
-                    </fieldset>
-                    <?php if ($registrationEnabled && $targetCredentialsAllowed): ?>
-                        <p><label><input type="checkbox" name="confirm_registration" value="yes"> I authorize deleting the existing files in /etc/yum.repos.d/, forcing Satellite registration, and assigning these targets to their Host Collection.</label></p>
-                        <button type="submit" name="mode" value="registration">Start Satellite Registration</button>
-                    <?php endif; ?>
-                    <button type="submit" name="mode" value="simulation">Start Simulation</button>
-                </form>
-        </section>
-    <?php endif; ?>
     <?php if (is_array($preview)): ?>
         <section class="card">
-            <h2>Precheck Results</h2>
+            <h2>2. Precheck Results</h2>
+            <p>Check each host’s status, select individual hosts or use <strong>Select all</strong>, then click <strong>Review Selected Hosts</strong>.</p>
             <?php foreach (['errors', 'warnings'] as $severity): ?>
                 <?php if ($preview[$severity]): ?>
                     <ul class="<?= $severity === 'errors' ? 'error' : '' ?>">
@@ -358,7 +323,7 @@ $statusLabels = [
                 <p>Correct the errors and submit the inventory again to enable selection.</p>
             <?php endif; ?>
             <?php if ($preview['hosts']): ?>
-                <form method="post">
+                <form class="precheck-form" method="post" action="#review-selection">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
                 <input type="hidden" name="action" value="review">
                 <input type="hidden" name="preview_token" value="<?= htmlspecialchars($previewToken) ?>">
@@ -400,6 +365,47 @@ $statusLabels = [
                 <button type="submit" <?= $preview['errors'] ? 'disabled' : '' ?>>Review Selected Hosts</button>
                 </form>
             <?php endif; ?>
+        </section>
+    <?php endif; ?>
+    <?php if ($review): ?>
+        <section class="card" id="review-selection">
+            <h2>3. Review Selection</h2>
+            <p>Verify the selected hosts. Click <strong>Start Simulation</strong> for a simulated run, or enter the target SSH credentials, confirm the operation, and click <strong>Start Satellite Registration</strong> when available.</p>
+            <p><?= count($review) ?> selected host(s).</p>
+            <ul>
+                <?php foreach ($review as $host): ?>
+                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?> · <?= htmlspecialchars($statusLabels[$host['status']]) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
+                <?php endforeach; ?>
+            </ul>
+                <form method="post">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
+                    <input type="hidden" name="action" value="confirm">
+                    <input type="hidden" name="preview_token" value="<?= htmlspecialchars($previewToken) ?>">
+                    <?php foreach ($review as $host): ?>
+                        <input type="hidden" name="targets[]" value="<?= htmlspecialchars($host['hostname']) ?>">
+                    <?php endforeach; ?>
+                    <?php if ($needsReregistration): ?>
+                        <p><label><input type="checkbox" name="confirm_registered" value="yes" required> I confirm that this selection includes hosts found in Satellite inventory.</label></p>
+                    <?php endif; ?>
+                    <?php $registrationEnabled = onboardingRegistrationEnabled(); ?>
+                    <?php if (!$registrationEnabled): ?>
+                        <p id="registration-unavailable">Real Satellite registration is disabled on this server.</p>
+                    <?php elseif (!$targetCredentialsAllowed): ?>
+                        <p id="registration-unavailable">Open the portal over HTTPS to enter target SSH credentials.</p>
+                    <?php endif; ?>
+                    <fieldset<?= !$targetCredentialsAllowed ? ' disabled' : '' ?><?= (!$registrationEnabled || !$targetCredentialsAllowed) ? ' aria-describedby="registration-unavailable"' : '' ?>>
+                        <legend>Target SSH credentials for this registration</legend>
+                        <label>SSH user <input<?= $registrationEnabled ? ' name="target_ssh_user"' : '' ?> maxlength="64" autocomplete="off"></label>
+                        <label>SSH password <input type="password"<?= $registrationEnabled ? ' name="target_ssh_password"' : '' ?> maxlength="128" autocomplete="new-password"></label>
+                        <p>These credentials apply to all selected hosts.</p>
+                    </fieldset>
+                    <?php if ($registrationEnabled && $targetCredentialsAllowed): ?>
+                        <p><label><input type="checkbox" name="confirm_registration" value="yes"> I authorize deleting the existing files in /etc/yum.repos.d/, forcing Satellite registration, and assigning these targets to their Host Collection.</label></p>
+                        <p><label><input type="checkbox" name="quiet_registration" value="1" <?= ($_POST['quiet_registration'] ?? '') === '1' ? 'checked' : '' ?>> Quiet mode (hide registration console)</label></p>
+                        <button type="submit" name="mode" value="registration">Start Satellite Registration</button>
+                    <?php endif; ?>
+                    <button type="submit" name="mode" value="simulation">Start Simulation</button>
+                </form>
         </section>
     <?php endif; ?>
 </main>

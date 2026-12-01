@@ -11,7 +11,7 @@
 Portale PHP/PostgreSQL per correlare gli inventari Linux provenienti da External,
 Red Hat Satellite e Zabbix.
 
-Versione applicativa corrente: **1.54**.
+Versione applicativa corrente: **1.55**.
 
 Asset branding:
 
@@ -39,15 +39,20 @@ Vedere `docs/ARCHITECTURE.md` per i confini e le responsabilità delle directory
 - Gestione utenti con ruoli `admin` e `user`.
 - Gestione del logo Customer da Settings, con ripristino dell'icona predefinita.
 - Assegnazione amministrativa degli hostname ai ruoli Satellite e Capsule.
+- **Satellite Server Onboarding** in tre fasi, con precheck Hammer, simulazione, registrazione reale, console per host e modalità Quiet.
+- **Satellite Inventory Management** per generare al massimo un CSV Satellite al giorno, consultare e importare gli export, caricare CSV Satellite ed External e scaricare gli inventari filtrati.
+- **Satellite Server Cleaning** con verifica su Satellite, aggiornamento dell’inventario operativo e registro delle rimozioni confermate.
+- Configurazione di un Satellite e più Capsule da Settings, riquadro infrastruttura richiudibile e riepilogo delle anomalie in dashboard.
 
 ## Installazione RPM su RHEL 10.3
 
-Per una nuova istanza, scaricare `mooncrater-1.54-1.el10.noarch.rpm` dalla
-[release MoonCrater 1.54](https://github.com/markhawks/MoonCrater/releases/tag/v1.54).
+Per una nuova istanza, procurarsi `mooncrater-1.55-1.el10.noarch.rpm` e il file SHA-256 dalla
+[release MoonCrater 1.55](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) oppure generarli in locale.
 Con i repository RHEL abilitati, eseguire:
 
 ```bash
-sudo dnf install ./mooncrater-1.54-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 
@@ -102,7 +107,7 @@ esclusivamente host `active` ed esclude i ruoli `satellite` e `capsule`.
 
 ## Import External
 
-Gli amministratori possono importare dalla dashboard il CSV External con intestazioni `Device Name`,
+Gli amministratori possono importare da **Satellite Inventory Management** il CSV External con intestazioni `Device Name`,
 `OS Name`, `Address` e `Last Hardware Scan Date`. L'import aggiorna o inserisce gli host senza
 rimuovere quelli assenti e conserva gli stati `excluded` e `decommissioned`. Da CLI:
 
@@ -112,7 +117,7 @@ php public/import_external.php /percorso/inventario_external.csv
 
 ## Import Satellite corrente
 
-L'import operativo è disponibile agli amministratori dalla dashboard oppure da CLI:
+L’import operativo è disponibile agli amministratori in **Satellite Inventory Management**, selezionando un export presente su Satellite o caricando un file, oppure da CLI:
 
 ```bash
 php public/import_satellite.php /percorso/inventario_satellite.csv
@@ -254,8 +259,9 @@ HTTP `302` verso `login.php`.
 
 ## Documentazione operativa
 
-Consultare `docs/INSTALL.md` per installazione e aggiornamento e `docs/ARCHITECTURE.md` per la
-struttura interna.
+Consultare la [guida di installazione](INSTALL.md) per installazione e aggiornamento e il
+[how-to Satellite](SATELLITE_SETUP.md) per configurare Hammer, registrazione, rimozione e gestione
+degli inventari. La [guida all’architettura](ARCHITECTURE.md) descrive la struttura interna.
 
 ## Licenza
 

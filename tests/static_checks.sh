@@ -28,6 +28,6 @@ grep -q "\.part" setup/satellite/export-and-send.sh
 test -s setup/systemd/mooncrater-satellite-import.service
 test -s setup/systemd/mooncrater-satellite-import.timer
 grep -q "session_regenerate_id" public/login.php
-grep -q "PDO::PARAM_BOOL" public/import_satellite.php
+grep -q "PDO::PARAM_BOOL" app/Domain/satellite_import.php
 test "$(find public -maxdepth 1 -type f ! -name '*.php' ! -name '.htaccess' | wc -l)" -eq 0
 echo "Static security checks passed."

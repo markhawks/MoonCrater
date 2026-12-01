@@ -1,5 +1,5 @@
 Name:           mooncrater
-Version:        1.54
+Version:        1.55
 Release:        1%{?dist}
 Summary:        Linux infrastructure inventory and migration portal
 License:        AGPL-3.0-or-later
@@ -9,7 +9,7 @@ BuildArch:      noarch
 
 Requires:       httpd, php, php-cli, php-fpm, php-pgsql, php-mbstring
 Requires:       postgresql, postgresql-server, policycoreutils-python-utils
-Requires:       firewalld, openssh-server, openssh-clients, systemd, util-linux, hostname, python3, ansible-core, sshpass, openssl
+Requires:       firewalld, openssh-server, openssh-clients, systemd, util-linux, hostname, python3, python3-pyyaml, ansible-core, sshpass, openssl
 
 %description
 MoonCrater correlates Satellite and external Linux inventories and tracks RHEL

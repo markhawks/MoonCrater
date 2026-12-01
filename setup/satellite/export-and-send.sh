@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+exec 9>/run/lock/mooncrater-satellite-inventory-export.lock
+if ! flock -n 9; then
+    printf 'A Satellite inventory export is already in progress.\n' >&2
+    exit 75
+fi
+
 # Run this script on the Red Hat Satellite server.
 config_file="${MOONCRATER_EXPORT_CONFIG:-/etc/mooncrater-satellite-export.conf}"
 if [[ -r $config_file ]]; then
@@ -17,6 +23,12 @@ if [[ -z $mooncrater_host ]]; then
 fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 timestamp="$(date +%d%m%Y-%H%M)"
+for daily_export in "$script_dir"/export_satellite_completo-"${timestamp%-*}"-[0-9][0-9][0-9][0-9].csv; do
+    if [[ -f $daily_export && -s $daily_export ]]; then
+        printf 'The Satellite inventory CSV for today already exists.\n'
+        exit 0
+    fi
+done
 output_file="${script_dir}/export_satellite_completo-${timestamp}.csv"
 remote_name="$(basename "$output_file")"
 remote_temporary=".${remote_name}.part.$$"

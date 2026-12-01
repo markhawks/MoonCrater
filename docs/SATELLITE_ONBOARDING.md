@@ -79,16 +79,20 @@ Before enabling the worker on a standard installation:
    independent forced-command authorization on Satellite.
 2. Install the pinned Galaxy collection for that account and create a
    root-managed `/etc/mooncrater/onboarding-ansible.cfg` pointing to the
-   installed collection. Provision verified SSH host keys for the target hosts.
+   installed collection.
    The portal asks for one target SSH username and password per job over HTTPS.
-   Ansible uses `sshpass` with the OpenSSH connection plugin.
+   Ansible uses `sshpass` with the OpenSSH connection plugin and disables
+   public-key authentication and SSH host-key verification for the target.
+   The password can be sent to a different server if the target connection
+   is intercepted or redirected.
 3. Create a protected, root-managed
    `/etc/mooncrater/onboarding-registration.yml` readable by the worker.
    Required variables are `satellite_host`, `satellite_user`,
    `satellite_password`, `satellite_organization` and the `capsule` mapping
    for PROD and NPE. Configure `hp0_activation_key` if HP0 can fall outside
-   the TF description rules. Install the client CA on the worker and on the
-   targets that will connect to Capsule. Use the authorized network route.
+   the TF description rules. Install the Satellite CA on the worker so it can
+   verify the Satellite API. The generated registration command uses insecure
+   bootstrap on the target, matching the legacy CLI flow.
 4. Install the registration service and timer under `/etc/systemd/system/`.
    After provisioning and testing those prerequisites, create the root-owned
    `/etc/mooncrater/onboarding-registration.enabled` marker, reload systemd,
@@ -99,7 +103,23 @@ command before removing regular files directly under `/etc/yum.repos.d/`,
 including hidden files. It then runs forced registration for every approved
 target. If registration fails after cleanup, the old repository files will
 already have been removed.
-Logs in the GUI show the outcome per host and the stage that failed.
+The job page shows the current host and approved task names as the worker
+progresses. Quiet mode hides the console while keeping the progress bar and
+per-host outcomes visible. The console records task names only, since raw
+Ansible output can contain registration secrets.
+
+## Satellite Server Cleaning
+
+Administrators can select individual hosts or a batch in **Satellite Server
+Cleaning**. The registration worker processes these jobs with the configured
+Satellite API identity, which needs permission to view and delete hosts in the
+configured organization and to list Smart Proxies. The worker checks for an
+exact hostname match, verifies that Content View and Last Check-in are still
+missing, and protects Satellite and Capsule hosts. It reports success only after
+the deleted ID and exact hostname are absent in Satellite. The worker removes
+the corresponding stale record from the current MoonCrater inventory and keeps
+the verified event in the removal log. Operational imports ignore records for
+those hosts in dated CSVs generated before the removal was verified.
 
 ### Target credential encryption
 

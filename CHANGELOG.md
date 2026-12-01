@@ -2,6 +2,27 @@
 
 All notable changes to MoonCrater are documented here. Dates use the ISO `YYYY-MM-DD` format.
 
+## [Unreleased]
+
+## [1.55] - 2026-12-01
+
+- Reorganized Satellite Server Onboarding into three guided steps, with status icons in the precheck and selection review below the results.
+- Renamed Simulation History to Satellite Onboarding History, kept existing job links working, and added automatic status refresh and separate controls for clearing test and completed registration history.
+- Added a per-host registration console with sanitized Ansible task names and a Quiet mode. Hide local Ansible test controls while their timer is inactive.
+- Updated real registration to clean repository files before forced registration, use password-only SSH with target host-key checking disabled, and use insecure Satellite bootstrap. Added an explicit server-side opt-in for submitting target credentials over HTTP.
+- Corrected the Foreman host lookup used to assign a registered host to its Host Collection.
+- Shared the dashboard header and changelog across Satellite management pages and aligned their table layouts and spacing.
+- Added Satellite Inventory Management for on-demand generation, listing, and import of finalized Satellite CSVs. Limit export generation to one per day and prevent overlapping exports.
+- Moved manual Satellite and External CSV uploads and filtered Satellite and Unified CSV downloads to Satellite Inventory Management, replacing the dashboard Maintenance & Export panel. Older Satellite CSVs can be imported as historical snapshots.
+- Added Satellite Server Cleaning to find hosts missing both Content View and Last Check-in, remove selected hosts with live Satellite verification, and show verified removals in a dated log.
+- Excluded hosts assigned the Satellite or Capsule role from the Server Cleaning list.
+- Made removal results dismissible and kept the Satellite removal log collapsed by default.
+- Added the total number of verified host removals to the Satellite removal log header.
+- Remove stale MoonCrater records after Satellite absence is confirmed and prevent earlier dated CSVs from recreating them.
+- Added Satellite and multiple Capsule role configuration in Settings and made the dashboard infrastructure panel collapsible.
+- Expanded Agent Health & Anomalies with clickable counters and an aligned health summary, and made Search & Filters more compact.
+- Fixed Satellite snapshot imports for OS versions containing only a major version and corrected intermittent PHP extension detection in preflight.
+
 ## [1.54] - 2026-11-26
 
 - Batched live Hammer lookups by requested hostname and reused the preview during review.

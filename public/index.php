@@ -3,6 +3,7 @@ require __DIR__ . '/../app/bootstrap.php';
 $current_user = require_login($pdo);
 $is_admin = (($current_user["role"] ?? "user") === "admin");
 require_once __DIR__ . '/../app/Domain/inventory.php';
+require_once APP_ROOT . '/app/Domain/inventory_csv.php';
 
 
 // Forziamo la timezone corretta
@@ -438,6 +439,124 @@ $total_unhealthy = $unified_unhealthy + $satonly_unhealthy;
 
 
 
+$satelliteInventoryRows = static function () use (
+    $sat_lookup, $infra_lookup, $satelliteAnomaly, $anomalyHosts, $satellite_checkin_limit_obj,
+    $filter_search, $filter_os, $filter_missing, $hasContentView, $filterContentView
+): Generator {
+    foreach ($sat_lookup as $norm_name => $sat_data) {
+        if (isset($infra_lookup[$norm_name])) continue;
+        if ($satelliteAnomaly !== '' && !isset($anomalyHosts[$satelliteAnomaly][$norm_name])) continue;
+
+        // --- Calcolo stale checkin per questa riga ---
+        $s_stale_checkin = false;
+        $s_checkin_display = 'N/A';
+        $s_checkin_raw = $sat_data['last_checkin'] ?? '';
+        if (!empty($s_checkin_raw) && $s_checkin_raw !== 'N/A' && $s_checkin_raw !== 'N/D') {
+            $s_checkin_display = $s_checkin_raw;
+            $s_checkin_obj = DateTime::createFromFormat('Y-m-d', substr($s_checkin_raw, 0, 10));
+            if ($s_checkin_obj && $s_checkin_obj < $satellite_checkin_limit_obj) {
+                $s_stale_checkin = true;
+            }
+        } else {
+            // N/A o vuoto = anomalia
+            $s_stale_checkin = true;
+            $s_checkin_display = 'N/A';
+        }
+
+        // --- Filtri ---
+        if (!empty($filter_search) && strpos(strtolower($sat_data['hostname']), strtolower($filter_search)) === false) continue;
+        if ($filter_os != 'all' && detect_os_major($sat_data['os'] ?? '') != $filter_os) continue;
+        if ($filter_missing == 'unhealthy' && !$s_stale_checkin) continue;
+        if ($filter_missing == 'healthy'   &&  $s_stale_checkin) continue;
+        if ($filter_missing === 'has_content_view' && !$hasContentView($sat_data['content_view_environment'] ?? null)) continue;
+        if ($filter_missing === 'null_content_view' && $hasContentView($sat_data['content_view_environment'] ?? null)) continue;
+        if ($filterContentView !== '' && trim($sat_data['content_view_environment'] ?? '') !== $filterContentView) continue;
+        yield [$sat_data, $s_stale_checkin, $s_checkin_display];
+    }
+};
+
+$unifiedInventoryRows = static function () use (
+    $merged_rows, $satellite_checkin_limit_obj, $filter_search, $filter_missing, $filter_os,
+    $filter_location, $hasContentView, $filterContentView
+): Generator {
+    foreach ($merged_rows as $merged) {
+        $row = $merged['external'];
+        $sat = $merged['satellite'];
+
+        // Gli infrastructure host (Satellite/Capsule) non appaiono nella tabella normale
+        if (!empty($merged['is_infra'])) continue;
+
+        $is_missing = !$sat;
+
+        // --- PRE-CALCOLO STATO SALUTE SATELLITE (Soglia 30 Giorni) ---
+        // Gli host MISSING non entrano nel filtro unhealthy: il loro problema
+        // è l'assenza da Satellite, non il check-in. Usare il filtro "Missing" per loro.
+        $is_stale_checkin = false;
+        if (!$sat) {
+            // Missing in Satellite: non è un problema di check-in
+            $is_stale_checkin = false;
+        } elseif (!empty($sat['last_checkin']) && $sat['last_checkin'] !== 'N/A') {
+            $checkin_date_part = substr($sat['last_checkin'], 0, 10);
+            $checkin_obj = DateTime::createFromFormat('Y-m-d', $checkin_date_part);
+            if ($checkin_obj && $checkin_obj < $satellite_checkin_limit_obj) {
+                $is_stale_checkin = true; // Presente in Satellite ma check-in scaduto
+            }
+        } else {
+            // Presente in Satellite ma last_checkin è N/A o vuoto → anomalia reale
+            $is_stale_checkin = true;
+        }
+
+
+
+        // --- Filtri ---
+        // 1. Filtro di Ricerca Hostname
+        if (!empty($filter_search)) {
+            $term = strtolower($filter_search);
+            $name_i = strtolower($row['hostname'] ?? '');
+            $name_s = ($sat) ? strtolower($sat['hostname'] ?? '') : '';
+            if (strpos($name_i, $term) === false && strpos($name_s, $term) === false) continue;
+        }
+
+        // Logica del filtro "Missing Status / Telemetry" ad un bivio a 4 opzioni
+        if ($filter_missing == 'missing'   && !$is_missing) continue;
+        if ($filter_missing == 'matched'   &&  $is_missing) continue;
+        // Unhealthy e Healthy: escludono sempre gli host missing (usare filtro "Missing" per quelli)
+        if ($filter_missing == 'unhealthy' && ($is_missing || !$is_stale_checkin)) continue;
+        if ($filter_missing == 'healthy'   && ($is_missing ||  $is_stale_checkin)) continue;
+        if ($filter_missing === 'has_content_view' && ($is_missing || !$hasContentView($sat['content_view_environment'] ?? null))) continue;
+        if ($filter_missing === 'null_content_view' && ($is_missing || $hasContentView($sat['content_view_environment'] ?? null))) continue;
+        if ($filterContentView !== '' && ($is_missing || trim($sat['content_view_environment'] ?? '') !== $filterContentView)) continue;
+
+        // 3. Filtro Versione Sistema Operativo (OS Major)
+        if ($filter_os != 'all' && detect_os_major($row['os'] ?? '') != $filter_os) continue;
+
+        // 4. CORRETTO: Nuovo Filtro per la Location in PHP Memory
+        if ($filter_location !== 'all') {
+            // Recuperiamo la location di Satellite se esiste, altrimenti impostiamo 'N/A'
+            $current_location = ($sat && !empty($sat['location'])) ? $sat['location'] : 'N/A';
+
+            // Se la location del server corrente non è quella cercata, saltiamo la riga
+            if ($current_location !== $filter_location) {
+                continue;
+            }
+        }
+
+        yield [$row, $sat];
+    }
+};
+
+$inventoryFilters = inventory_dashboard_filter_params($_GET);
+$inventoryManagementUrl = 'satellite_inventory.php' . ($inventoryFilters ? '?' . http_build_query($inventoryFilters) : '');
+$inventoryExport = $_GET['export_inventory'] ?? '';
+if (in_array($inventoryExport, ['satellite', 'unified'], true)) {
+    if ($inventoryExport === 'unified' && !$externalDashboardVisibility['unified']) {
+        http_response_code(404);
+        exit;
+    }
+    export_dashboard_inventory_csv($inventoryExport, $satelliteInventoryRows, $unifiedInventoryRows, $notes_lookup);
+    exit;
+}
+
 ?>
 
 <!DOCTYPE html>
@@ -471,382 +590,7 @@ $total_unhealthy = $unified_unhealthy + $satonly_unhealthy;
 
 
 
-    <?php
-    // --- CHANGELOG ---
-    $changelog = [
-        '1.54' => [
-            'date' => '2026-11-26',
-            'changes' => [
-                'Batched live Hammer lookups and reused the precheck during review.',
-                'Added forward and reverse DNS comparison for FQDN resolution.',
-                'Added updater proxy settings and Satellite deployment examples.',
-            ],
-        ],
-        '1.53' => [
-            'date' => '2026-11-26',
-            'changes' => [
-                'Added opt-in Satellite registration with live verification and automatic inventory updates.',
-                'Added per-job target SSH credentials over HTTPS and FQDN resolution.',
-                'Added an RPM updater with PostgreSQL backup and package verification.',
-            ],
-        ],
-        '1.52' => [
-            'date' => '2026-11-26',
-            'changes' => [
-                'Added the Satellite Onboarding preview, selection review, and simulation history.',
-                'Added an optional read-only Hammer precheck over SSH with English output.',
-                'Added local Ansible tests and an opt-in worker timer.',
-            ],
-        ],
-        '1.51' => [
-            'date' => '2026-11-25',
-            'changes' => [
-                'Added a dashboard shortcut for importing Satellite CSV files and improved the contrast of search filters.',
-                'Added Content View filters, migration counters, and configurable visibility for comparison and statistics links.',
-                'Added clickable Satellite anomaly counters for check-ins, missing IP or Content View, invalid kernels, and non-FQDN hostnames.',
-                'Included unhealthy hosts in Satellite OS distribution and RHEL and kernel statistics, and aligned the RHEL health cards and sortable tables.',
-                'Reorganized the dashboard counters and Statistics & Views links.',
-            ],
-        ],
-        '1.50' => [
-            'date' => '2026-11-25',
-            'changes' => [
-                'Documented RHEL 10.2 and 10.3 as installer targets, with RHEL 10.3 as the development and production baseline.',
-                'Documented Satellite Onboarding and the incremental migration from PHP to Python.',
-                'Moved manual CSV imports, snapshot creation, and recent backups to Settings → Inventory Data.',
-                'Added separate External and Satellite resets and a Factory Reset for both inventories and server notes.',
-                'Generalized Ivanti to External Inventory, with a PostgreSQL migration that preserves existing inventory and import history.',
-                'Made Satellite Inventory View the primary dashboard table and added independent column controls for both inventory views.',
-                'Added dashboard settings to show or hide Unified Inventory View, External Active, External OS Distribution, Missing in Satellite, and Coverage.',
-                'Split the dashboard CSV exports into dedicated Unified and Satellite downloads and consolidated administration under Settings.',
-                'Improved customer logo presentation and aligned the login logo with the dashboard.',
-            ],
-        ],
-        '1.41' => [
-            'date' => '2026-09-16',
-            'changes' => [
-                'Standardized all user-facing portal text, messages, confirmations, and changelog entries in English',
-                'Replaced Italian N/D display fallbacks with N/A while preserving compatibility with legacy data',
-                'Aligned Diff Inventory and Migration Trends headers and Back to Dashboard buttons with the statistics pages',
-                'Expanded Migration Trends and its chart to use all available horizontal space',
-                'Corrected CSV directory group access and SELinux labels for fresh installations and updates',
-            ],
-        ],
-        '1.40' => [
-            'date' => '2026-09-16',
-            'changes' => [
-                'Added a RHEL anomaly report to Diff Inventory View for External-only hosts, Satellite-only hosts, check-ins older than 30 days, and retired hosts still present in Satellite',
-                'Added unique affected-host totals, per-anomaly counters, row numbering, and anomaly-type sorting',
-                'Added email copy, CSV export, and formatted Excel export with a summary, filters, frozen headers, and colors',
-                'Made the Customer Identity name editable in Settings, with database persistence and default-value restoration',
-                'Migration Trends now displays the complete history with dynamic width and horizontal scrolling',
-            ],
-        ],
-        '1.39' => [
-            'date' => '2026-09-11',
-            'changes' => [
-                'Added Diff Inventory View to compare External and Satellite CSV snapshots',
-                'Split the diff inventory into RHEL, Oracle Linux, SUSE, Ubuntu, CentOS, Retired, and Unknown sections with release counters',
-                'Added External and Satellite totals, column sorting, and anomaly counts to every section',
-                'Highlighted Satellite check-ins older than 30 days from the snapshot date in fluorescent yellow',
-                'Automatically use the filename extraction date when the External CSV has no Scan Date column',
-                'Made Unified Inventory View and Satellite Only collapsible from their title bars and collapsed by default',
-                'Made External Hostname visible by default and displayed N/A in Satellite Only',
-                'Updated CSV exports and preserved the local external-import-csv directory during updates',
-            ],
-        ],
-        '1.38' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Automatically create the mooncrater-import system account during RHEL 10 installation and updates',
-                'Automatically create its home, protected SSH directory, and Satellite inbox with the correct ownership and permissions',
-                'Added final instructions for installing the Satellite exporter and authorizing its generated public key',
-                'Documented the oneshot service behavior and systemd timer schedule checks',
-                'Reorganized the complete MoonCrater, Satellite, SSH authorization, and manual testing procedure',
-            ],
-        ],
-        '1.37' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Added automatic processing of satellite-import-csv every five minutes',
-                'The newest Satellite CSV updates inventory, differences, and statistics while older files populate migration history',
-                'Added date, hour, and minute timestamps to CSV filenames and the Migration Trends timeline',
-                'Added chronological import, processed-file detection, retries, and locking against concurrent runs',
-                'Added atomic SCP delivery through a temporary file to prevent partial imports',
-                'Added a dedicated SSH account, service, and systemd timer for the MoonCrater server',
-                'Added a generic Satellite installer that requests the target server, creates a dedicated SSH key, and schedules a daily 02:00 cron job',
-                'Added historical folder import, filename-derived snapshot dates, and safe chart reset',
-                'Preserved the Satellite export directory during application updates',
-            ],
-        ],
-        '1.36' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Added automatic migration of legacy paths to /opt/mooncrater and /etc/mooncrater',
-                'Updated the Apache VirtualHost, logs, and SELinux contexts during the rename',
-                'Added automatic filesystem migration rollback on failure',
-            ],
-        ],
-        '1.35' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Corrected the product name from MoonCreater to MoonCrater',
-                'Renamed the logo, favicon, Apache configuration, and project references',
-                'Maintained automatic compatibility with previous installations and configurations',
-            ],
-        ],
-        '1.34' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Extended the valid Satellite last check-in threshold from 3 to 30 days',
-                'Aligned current import, history, dashboard, filters, and statistics pages with the new threshold',
-                'Centralized the Satellite threshold to prevent differences between views',
-            ],
-        ],
-        '1.33' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Added transactional External import from the dashboard and CLI',
-                'Added support for Device Name, OS Name, Address, and Last Hardware Scan Date CSV fields',
-                'External updates preserve excluded and decommissioned states',
-                'Added technical External import history with inserted, updated, and skipped counts',
-            ],
-        ],
-        '1.32' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Added a complete installer for Red Hat Enterprise Linux 10',
-                'Added safe updates with PostgreSQL backup, staging, checks, and file rollback',
-                'Removed the ripgrep dependency for compatibility with standard RHEL 10 repositories',
-                'Fixed Satellite imports without a status column by using explicit PostgreSQL boolean binding',
-            ],
-        ],
-        '1.31' => [
-            'date' => '2026-09-08',
-            'changes' => [
-                'Completed pre-release refactoring with public as the only web document root',
-                'Separated application code into app, CLI commands into bin, and assets into public/assets',
-                'Added the initial schema, migration runner, and secure first-administrator command',
-                'Added sample Apache configuration, installer, and preflight checks',
-                'Removed data, tests, documentation, and migrations from the public web surface',
-                'Centralized the application version and updated open-source documentation',
-            ],
-        ],
-        '1.30' => [
-            'date' => '2026-09-06',
-            'changes' => [
-                'Redesigned Infrastructure Hosts with Satellite on the left and Capsule on the right',
-                'Expanded Satellite and Capsule labels and made infrastructure hostnames editable by administrators',
-                'Added safe infrastructure-role reassignment using hosts already present in Satellite inventory',
-                'Added Customer logo management in Settings with PNG, JPEG, or WebP upload and Acme Corporation restoration',
-                'Stored the Customer logo in app_settings and applied it to the login page and portal header',
-                'Added the last password reset date to user management',
-                'Fixed user removal and administrative action selection in Settings',
-                'Updated the MoonCrater favicon on every page with cache busting',
-                'Centralized the software version and displayed it on the login page',
-                'Fixed existing JavaScript errors in CSV export functions',
-            ],
-        ],
-        '1.29' => [
-            'date' => '2026-09-06',
-            'changes' => [
-                'Added Show/Hide toggles for External Hostname and External Scan Date',
-                'All External columns are now hidden by default in the unified view',
-                'External data remains available in comparisons and CSV exports',
-            ],
-        ],
-        '1.28' => [
-            'date' => '2026-09-06',
-            'changes' => [
-                'Rebranding open source: MoonCrater - Infrastructure Control Plane Patching',
-                'Added a new MoonCrater icon derived from the original artwork and an application favicon',
-                'Removed company- and customer-specific logos and references from the portal',
-                'Made the customer configurable through CUSTOMER_NAME and CUSTOMER_LOGO with Acme Corporation as default',
-                'Added a neutral customer monogram as the default asset',
-            ],
-        ],
-        '1.27' => [
-            'date'    => '2026-09-03',
-            'changes' => [
-                'Added a Migration Trends page for RHEL 7, 8, 9, and 10 over time',
-                'Added migration charts with import dates on the X axis, visible host values, and corrected margins',
-                'Split minor-release differences into four RHEL tables visible on one page',
-                'Added historical CSV snapshot imports without changing operational inventory',
-                'Added automatic RHEL version snapshots during every Satellite import',
-                'Recalculated history from check-ins within three days of each CSV date',
-                'Corrected RHEL 10 counts by excluding unhealthy hosts from migration trends',
-                'Added Satellite reconciliation: excluded stays unchanged, present hosts become active or unhealthy, and absent hosts become missing',
-                'Preserved Satellite and Capsule infrastructure hosts during import reconciliation',
-                'Made Satellite import transactional with CSV, hostname, and delimiter validation',
-                'Hardened sessions, timeouts, CSRF protection, and administrator-only mutations',
-                'Moved database credentials to environment configuration and sanitized error messages',
-                'Added structured audit logs for login, import, and administrative operations',
-                'Protected sensitive files, added HTTP security headers, and removed unsafe scripts and exports',
-                'Applied admin and user roles to the UI and prevented deletion of the last administrator',
-                'Optimized the dashboard with pagination, explicit queries, and a uniform three-day Satellite threshold',
-                'Improved Zabbix management security and removed unsafe dynamic HTML generation',
-                'Made login compatible with password managers through username and current-password autocomplete',
-                'Added static checks, domain tests, database migrations, and operational documentation',
-            ],
-        ],
-        '1.26' => [
-            'date'    => '2026-07-04',
-            'changes' => [
-                'Added statistics10.php with dedicated RHEL 10 (Coughlan) statistics',
-                'Added the RHEL 10 statistics link to Statistics & Views',
-                'Updated the color-scale icons: 🔴 RHEL7 → 🟠 RHEL8 → 🟢 RHEL9 → 🔵 RHEL10',
-                'Aligned the kernel_stats.php header with other statistics pages and added Back to Dashboard',
-                'Added an OS major distribution card with colored version pills to kernel_stats.php',
-                'Added a role=host filter to kernel_stats.php to exclude Satellite and Capsule',
-                'Added inline hostname editing, deletion, and creation to statistics_zabbix.php without page reloads',
-                'Added an inline-editable Zabbix Version column with green and red badges',
-                'Added a Zabbix 7 migration KPI card with a progress bar and percentage',
-                'Made statistics_zabbix.php full width, hid IP by default, and kept kernel and CV visible',
-                'Added the admin/user role column to the user-management table in Settings',
-                'Fixed the pg_escape_string() TypeError for PostgreSQL 16 and 18 compatibility',
-                'Refactored login.php to use modular CSS',
-                'Removed the Satellite Unhealthy indicator because Satellite does not manage itself',
-                'Made infrastructure Location and Last check-in editable inline from the dashboard',
-            ],
-        ],
-        '1.24' => [
-            'date'    => '2026-06-14',
-            'changes' => [
-                'Completely redesigned the branded header and version badge with changelog',
-                'Redesigned inventory statistics cards with a flat layout, semantic colors, and accent borders',
-                'Reorganized the central panel into five cards on one row: Agent Health, Data Ingestion, Stats, Search, and Maintenance',
-                'Combined Unhealthy and IP Anomaly counters with per-table breakdowns in Agent Health & Anomalies',
-                'Consolidated duplicate Mask Out and Decommission actions into Exclude and Re-include',
-                'Hid excluded hosts by default with a counter badge and Show/Hide button',
-                'Corrected Unhealthy and Healthy filters to exclude Missing hosts',
-                'Highlighted anomalous last check-ins with a red cross and background in both tables',
-                'Added unhealthy/healthy filtering to Satellite Only, fixed Location, and standardized unavailable values',
-                'Added dedicated Satellite and Capsule infrastructure handling through inventory role columns',
-                'Added a purple +N infrastructure-host count to the Satellite Active card',
-                'Fixed Unhealthy counts by excluding empty-OS phantom hosts and Missing hosts',
-                'Fixed duplicate excluded hosts in Satellite Only through matched_sat_keys',
-                'Read exclusions from inventory_external.status instead of the nonexistent host_exclusions table',
-            ],
-        ],
-        '1.23' => [
-            'date'    => '2026-05-26',
-            'changes' => [
-                'Restored the full-width Unified Inventory View layout',
-                'Added automatic semicolon and comma delimiter support to Satellite CSV import',
-                'Added a dynamic database-driven Location filter',
-                'Added Show/Hide column toggles for External OS, External IP, Satellite IP, and Kernel',
-                'Added numeric version-aware kernel sorting',
-                'Added patching notes with AJAX saving and a visual indicator for populated notes',
-            ],
-        ],
-        '1.22' => [
-            'date'    => '2026-05-10',
-            'changes' => [
-                'Added the Satellite Only table',
-                'Added dynamic External Active, Satellite Active, Missing, Coverage, and Satellite Only counters',
-                'Added OS Distribution for External and Satellite',
-                'Added hostname, missing-status, and OS-major filters',
-                'Added Unified View and Global CSV exports',
-                'Added database backups with bak_* table snapshots',
-            ],
-        ],
-    ];
-    $current_version = $appVersion;
-    ?>
-
-    <!-- ============================================================
-         HEADER PRODOTTO
-         ============================================================ -->
-    <div style="display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; margin-bottom: 20px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px; gap: 16px;">
-
-        <!-- SINISTRA: identita MoonCrater -->
-        <div style="display: flex; align-items: center; gap: 16px;">
-            <img src="assets/img/mooncrater-icon-v2.png" alt="MoonCrater" style="height: 48px; width: 48px; object-fit: contain;">
-            <div style="border-left: 1px solid rgba(255,255,255,0.1); padding-left: 16px;">
-                <div style="font-size: 18px; font-weight: 700; color: #e5e8e8; letter-spacing: 0.3px; line-height: 1.2;">
-                    <?= htmlspecialchars($appName, ENT_QUOTES, 'UTF-8') ?>
-                </div>
-                <div style="font-size: 11px; color: #7f8c8d; margin-top: 2px; letter-spacing: 0.3px;">
-                    <?= htmlspecialchars($appSubtitle, ENT_QUOTES, 'UTF-8') ?>
-                </div>
-            </div>
-        </div>
-
-        <!-- CENTRO: cliente configurabile -->
-        <div style="display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 8px 16px;">
-            <img src="<?= htmlspecialchars($customerLogo, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($customerName, ENT_QUOTES, 'UTF-8') ?>" style="display:block;box-sizing:border-box;height:44px;width:clamp(64px,9vw,128px);padding:5px;border-radius:6px;background:#f8fafc;object-fit:contain;">
-            <div style="border-left: 1px solid rgba(255,255,255,0.1); padding-left: 10px;">
-                <div style="font-size: 10px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.5px;">Customer</div>
-                <div style="font-size: 12px; color: #abb2b9; font-weight: 600;"><?= htmlspecialchars($customerName, ENT_QUOTES, 'UTF-8') ?></div>
-            </div>
-        </div>
-
-        <!-- DESTRA: Versione + User + Logout -->
-        <div style="display: flex; align-items: center; gap: 8px;">
-
-            <?php
-            $btn_style = "display:inline-flex; align-items:center; gap:6px; background:rgba(155,89,182,0.12); border:1px solid rgba(155,89,182,0.4); border-radius:5px; padding:6px 13px; font-size:12px; font-weight:600; font-family:inherit; color:#9b59b6; white-space:nowrap; text-decoration:none; cursor:pointer;";
-            // Role loaded once by the shared authentication bootstrap.
-            ?>
-
-            <!-- Badge versione / changelog -->
-            <button onclick="document.getElementById('changelog-modal').style.display='flex'"
-                    style="<?= $btn_style ?>">
-                📋 v<?= $current_version ?>
-                <span style="font-size:10px; opacity:0.65; font-weight:normal;"><?= $changelog[$current_version]['date'] ?></span>
-            </button>
-
-            <!-- Settings — solo admin -->
-            <?php if ($is_admin): ?>
-            <a href="settings.php" style="<?= $btn_style ?>">⚙️ Settings</a>
-            <?php endif; ?>
-
-            <!-- Utente (non cliccabile) -->
-            <span style="<?= $btn_style ?> cursor:default;">
-                👤 <strong style="color:#c39bd3;"><?= htmlspecialchars($_SESSION['username']) ?></strong>
-            </span>
-
-            <!-- Logout -->
-            <form action="logout.php" method="POST" style="margin:0"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>"><button type="submit" style="<?= $btn_style ?>">Logout</button></form>
-
-        </div>
-    </div>
-
-    <!-- MODAL CHANGELOG -->
-    <div id="changelog-modal" onclick="if(event.target===this)this.style.display='none'"
-         style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 9999; align-items: center; justify-content: center; padding: 20px;">
-        <div style="background: #1a1a2e; border: 1px solid rgba(155,89,182,0.3); border-radius: 10px; width: 100%; max-width: 700px; max-height: 80vh; overflow-y: auto; padding: 28px;">
-
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
-                <div>
-                    <div style="font-size: 16px; font-weight: 700; color: #e5e8e8;">📋 Changelog</div>
-                    <div style="font-size: 11px; color: #7f8c8d; margin-top: 2px;">MoonCrater — Infrastructure Control Plane Patching</div>
-                </div>
-                <button onclick="document.getElementById('changelog-modal').style.display='none'"
-                        style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 5px; color: #abb2b9; padding: 6px 12px; cursor: pointer; font-size: 13px;">✕ Close</button>
-            </div>
-
-            <?php foreach ($changelog as $ver => $entry): ?>
-            <div style="margin-bottom: 24px; padding-bottom: 24px; border-bottom: 1px solid rgba(255,255,255,0.06);">
-                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                    <span style="background: <?= $ver === $current_version ? 'rgba(155,89,182,0.2)' : 'rgba(255,255,255,0.05)' ?>; border: 1px solid <?= $ver === $current_version ? 'rgba(155,89,182,0.5)' : 'rgba(255,255,255,0.1)' ?>; color: <?= $ver === $current_version ? '#9b59b6' : '#7f8c8d' ?>; border-radius: 4px; padding: 3px 10px; font-size: 13px; font-weight: bold;">
-                        <?= $ver === 'Unreleased' ? 'Unreleased' : 'v' . htmlspecialchars((string) $ver) ?>
-                    </span>
-                    <span style="font-size: 12px; color: #566573;"><?= $entry['date'] ?></span>
-                    <?php if ($ver === $current_version): ?>
-                    <span style="background: rgba(46,204,113,0.15); color: #2ecc71; border: 1px solid rgba(46,204,113,0.3); border-radius: 3px; padding: 1px 7px; font-size: 10px; font-weight: bold;">CURRENT</span>
-                    <?php endif; ?>
-                </div>
-                <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px;">
-                    <?php foreach ($entry['changes'] as $change): ?>
-                    <li style="font-size: 12px; color: #abb2b9; line-height: 1.5;"><?= htmlspecialchars($change) ?></li>
-                    <?php endforeach; ?>
-                </ul>
-            </div>
-            <?php endforeach; ?>
-
-        </div>
-    </div>
+    <?php require APP_ROOT . '/app/View/product_header.php'; ?>
 
     <script>
         // Forza sempre il tema dark — il tema light è disabilitato
@@ -869,7 +613,7 @@ if (file_exists('import_satellite.php')) {
 
 
 
-    <div class="inventory-summary">
+    <div class="inventory-summary" id="satellite-inventory-actions">
     <div class="inventory-summary-counts">
 
         <?php
@@ -954,8 +698,10 @@ if (file_exists('import_satellite.php')) {
         <?php endif; ?>
 
     </div>
+    <a class="inventory-onboarding-link inventory-export-link" href="<?= htmlspecialchars($inventoryManagementUrl) ?>">Satellite Inventory Management</a>
     <?php if ($is_admin): ?>
         <a class="inventory-onboarding-link" href="satellite_onboarding.php" target="_blank" rel="noopener">Satellite Server Onboarding</a>
+        <a class="inventory-onboarding-link inventory-cleaning-link" href="satellite_cleaning.php" target="_blank" rel="noopener">Satellite Server Cleaning</a>
     <?php endif; ?>
     </div>
 
@@ -983,9 +729,11 @@ if (file_exists('import_satellite.php')) {
     <!-- RIGA 3: Infrastructure (Satellite + Capsule) -->
     <?php if (!empty($infra_stats)): ?>
     <div class="card" style="display:flex;flex-direction:column;margin-bottom:20px;">
-        <div style="font-size:11px;color:#85929e;text-transform:uppercase;letter-spacing:.5px;font-weight:bold;margin-bottom:12px;">
-            🛰️ Infrastructure hosts — Satellite &amp; Capsule
-        </div>
+        <button type="button" aria-expanded="true" aria-controls="infrastructure-hosts-content" onclick="toggleInventorySection(this, 'infrastructure-hosts-content', 'infrastructure-hosts-arrow')" style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:4px 2px 10px;border:0;border-bottom:1px solid rgba(255,255,255,.08);background:transparent;color:#e5e8e8;cursor:pointer;text-align:left;">
+            <span style="font-size:1.5em;font-weight:700;">🛰️ Infrastructure hosts — Satellite &amp; Capsule</span>
+            <span id="infrastructure-hosts-arrow" aria-hidden="true" style="font-size:20px;color:#5dade2;">▾</span>
+        </button>
+        <div id="infrastructure-hosts-content" style="margin-top:16px;">
         <div style="display:flex;gap:12px;flex-wrap:wrap;">
             <?php foreach ($infra_stats as $inf):
                 $role_color = $inf['role'] === 'satellite' ? '#9b59b6' : '#3498db';
@@ -1066,78 +814,51 @@ if (file_exists('import_satellite.php')) {
             </div>
             <?php endforeach; ?>
         </div>
+        </div>
     </div>
     <?php endif; ?>
 
-<!-- PANNELLO CENTRALE: 5 card su unica riga, larghezza piena -->
-<div style="display: grid; grid-template-columns: minmax(200px,1fr) minmax(200px,1fr) minmax(180px,1fr) minmax(380px,2.2fr) minmax(220px,1fr); gap: 12px; margin-bottom: 20px; align-items: stretch;">
+<div class="dashboard-overview">
 
-    <!-- CARD 1: Agent Health & Anomalies -->
-    <div class="card" style="display: flex; flex-direction: column;">
-        <p style="font-size: 11px; color: #85929e; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 12px 0;">⚠️ Agent health &amp; anomalies</p>
-
-        <!-- Totali -->
-        <div style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start;flex-wrap:wrap;">
-            <div style="flex: 1;">
-                <div style="font-size: 11px; color: #7f8c8d; margin-bottom: 3px;">Unhealthy hosts</div>
-                <a href="?satellite_anomaly=unhealthy#satellite-only-content" style="font-size:28px;font-weight:600;color:#e74c3c;line-height:1;"><?= count($anomalyHosts['unhealthy']) ?></a>
-                <div style="font-size: 10px; color: #7f8c8d; margin-top: 2px;">check-in &gt;<?= SATELLITE_CHECKIN_MAX_AGE_DAYS ?>d, unavailable, or missing</div>
-            </div>
-            <div style="width: 1px; background: rgba(255,255,255,0.08); align-self: stretch;"></div>
-            <div style="flex: 1;">
-                <div style="font-size: 11px; color: #7f8c8d; margin-bottom: 3px;">IP anomalies</div>
-                <a href="?satellite_anomaly=ip#satellite-only-content" style="font-size:28px;font-weight:600;color:#e67e22;line-height:1;"><?= count($anomalyHosts['ip']) ?></a>
-                <div style="font-size: 10px; color: #7f8c8d; margin-top: 2px;">active hosts without IP</div>
-            </div>
-            <div style="width: 1px; background: rgba(255,255,255,0.08); align-self: stretch;"></div>
-            <div style="flex: 1;">
-                <div style="font-size: 11px; color: #7f8c8d; margin-bottom: 3px;">Missing Content View</div>
-                <a href="?satellite_anomaly=content_view#satellite-only-content" style="font-size:28px;font-weight:600;color:#e67e22;line-height:1;"><?= count($anomalyHosts['content_view']) ?></a>
-                <div style="font-size: 10px; color: #7f8c8d; margin-top: 2px;">Satellite hosts without a Content View</div>
-            </div>
-            <div style="width: 1px; background: rgba(255,255,255,0.08); align-self: stretch;"></div>
-            <div style="flex: 1;">
-                <div style="font-size: 11px; color: #7f8c8d; margin-bottom: 3px;">Kernel anomalies</div>
-                <a href="?satellite_anomaly=kernel#satellite-only-content" style="font-size:28px;font-weight:600;color:#e67e22;line-height:1;"><?= count($anomalyHosts['kernel']) ?></a>
-                <div style="font-size: 10px; color: #7f8c8d; margin-top: 2px;">Missing or invalid kernel version</div>
-            </div>
-            <div style="flex:1;">
-                <div style="font-size:11px;color:#7f8c8d;margin-bottom:3px;">Non-FQDN hostnames</div>
-                <a href="?satellite_anomaly=fqdn#satellite-only-content" style="font-size:28px;font-weight:600;color:#e67e22;line-height:1;"><?= count($anomalyHosts['fqdn']) ?></a>
-            </div>
+    <section class="card agent-health-card">
+        <h2 class="dashboard-overview-title">Agent Health &amp; Anomalies</h2>
+        <?php
+        $healthAnomalies = [
+            'unhealthy' => ['Unhealthy hosts', 'Last check-in over ' . SATELLITE_CHECKIN_MAX_AGE_DAYS . ' days ago or missing'],
+            'ip' => ['IP anomalies', 'Active hosts without an IP'],
+            'content_view' => ['Missing Content View', 'Hosts without a Content View'],
+            'kernel' => ['Kernel anomalies', 'Missing or invalid kernel'],
+            'fqdn' => ['Non-FQDN hostnames', 'Hosts without a fully qualified name'],
+        ];
+        ?>
+        <div class="agent-health-anomalies">
+            <?php foreach ($healthAnomalies as $key => [$label, $description]): ?>
+                <a class="agent-health-anomaly<?= $key === 'unhealthy' ? ' agent-health-anomaly-primary' : '' ?>" href="?satellite_anomaly=<?= $key ?>#satellite-only-content">
+                    <span class="agent-health-anomaly-label"><?= htmlspecialchars($label) ?></span>
+                    <strong><?= count($anomalyHosts[$key]) ?></strong>
+                    <span class="agent-health-anomaly-description"><?= htmlspecialchars($description) ?></span>
+                </a>
+            <?php endforeach; ?>
         </div>
-
-        <div style="border-top: 1px solid rgba(255,255,255,0.07); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; margin-top: auto;">
-
-            <!-- Riga totale -->
-            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; padding: 3px 0;">
-                <span style="color: #85929e; font-weight: bold; text-transform: uppercase; letter-spacing: 0.4px;">Total</span>
-                <div style="display: flex; gap: 6px;">
-                    <span style="background: rgba(46,204,113,0.15); color: #2ecc71; border: 1px solid rgba(46,204,113,0.3); border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: bold;">✓ <?= $total_healthy ?></span>
-                    <span style="background: rgba(231,76,60,0.12); color: #e74c3c; border: 1px solid rgba(231,76,60,0.25); border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: bold;">✕ <?= $total_unhealthy ?></span>
-                </div>
-            </div>
-
-            <!-- Satellite Inventory View -->
-            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05);">
-                <span style="color: #abb2b9;">Satellite Inventory View</span>
-                <div style="display: flex; gap: 6px;">
-                    <span style="background: rgba(46,204,113,0.08); color: #2ecc71; border: 1px solid rgba(46,204,113,0.2); border-radius: 3px; padding: 1px 7px; font-size: 11px;">✓ <?= $satonly_healthy ?></span>
-                    <span style="background: rgba(231,76,60,0.07); color: #e74c3c; border: 1px solid rgba(231,76,60,0.18); border-radius: 3px; padding: 1px 7px; font-size: 11px;">✕ <?= $satonly_unhealthy ?></span>
-                </div>
-            </div>
-
-            <!-- Unified Inventory View -->
-            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05);">
-                <span style="color: #abb2b9;">Unified Inventory View</span>
-                <div style="display: flex; gap: 6px;">
-                    <span style="background: rgba(46,204,113,0.08); color: #2ecc71; border: 1px solid rgba(46,204,113,0.2); border-radius: 3px; padding: 1px 7px; font-size: 11px;">✓ <?= $unified_healthy ?></span>
-                    <span style="background: rgba(231,76,60,0.07); color: #e74c3c; border: 1px solid rgba(231,76,60,0.18); border-radius: 3px; padding: 1px 7px; font-size: 11px;">✕ <?= $unified_unhealthy ?></span>
-                </div>
-            </div>
-
-        </div>
-    </div>
+        <table class="agent-health-summary">
+            <thead>
+                <tr><th scope="col">Inventory</th><th scope="col">Healthy</th><th scope="col">Unhealthy</th></tr>
+            </thead>
+            <tbody>
+                <?php foreach ([
+                    ['Total', $total_healthy, $total_unhealthy],
+                    ['Satellite Inventory View', $satonly_healthy, $satonly_unhealthy],
+                    ['Unified Inventory View', $unified_healthy, $unified_unhealthy],
+                ] as [$label, $healthy, $unhealthy]): ?>
+                    <tr>
+                        <th scope="row"><?= htmlspecialchars($label) ?></th>
+                        <td><span class="agent-health-count agent-health-count-ok"><?= $healthy ?></span></td>
+                        <td><span class="agent-health-count agent-health-count-warning"><?= $unhealthy ?></span></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </section>
 
     <!-- CARD 2: Data Ingestion Status -->
     <div class="card" style="display: flex; flex-direction: column; gap: 8px;">
@@ -1206,39 +927,24 @@ if (file_exists('import_satellite.php')) {
         </div>
     </div>
 
-    <style>
-        .dashboard-filter-select {
-            color-scheme: dark;
-            width: 100%;
-            box-sizing: border-box;
-            padding: 7px 10px;
-            border: 1px solid rgba(255,255,255,.2);
-            border-radius: 4px;
-            font-size: 13px;
-        }
-        .dashboard-filter-select, .dashboard-filter-select option {
-            background-color: #243442;
-            color: #f1f5f9;
-        }
-    </style>
-    <!-- CARD 4: Search & Filters (più larga) -->
-    <div class="card" style="display: flex; flex-direction: column;">
-        <p style="font-size: 11px; color: #85929e; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 12px 0;">🔍 Search &amp; filters</p>
-        <form method="GET" style="display: flex; flex-direction: column; flex-grow: 1;">
 
-            <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;">
+    <!-- Search & Filters -->
+    <section class="card dashboard-filters">
+        <h2 class="dashboard-overview-title">Search &amp; Filters</h2>
+        <form method="get" class="dashboard-filters-form">
 
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label for="search" style="font-size: 12px; color: #abb2b9; font-weight: bold;">Search Hostname:</label>
+            <div class="dashboard-filters-fields">
+
+                <div class="dashboard-filter-field">
+                    <label for="search">Search Hostname:</label>
                     <input type="text" id="search" name="search"
                            value="<?= htmlspecialchars($filter_search) ?>"
-                           placeholder="e.g. host01.example.com"
-                           style="padding: 7px 10px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: #fff; width: 100%; font-size: 13px; box-sizing: border-box;">
+                           placeholder="e.g. host01.example.com">
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label style="font-size: 12px; color: #abb2b9; font-weight: bold;">Missing Status:</label>
-                    <select name="missing" class="dashboard-filter-select">
+                <div class="dashboard-filter-field">
+                    <label for="filter-missing">Missing Status:</label>
+                    <select id="filter-missing" name="missing" class="dashboard-filter-select">
                         <option value="all"       <?= $filter_missing == 'all'       ? 'selected' : '' ?>>All Systems</option>
                         <option value="missing"   <?= $filter_missing == 'missing'   ? 'selected' : '' ?>>Missing on Satellite</option>
                         <option value="matched"   <?= $filter_missing == 'matched'   ? 'selected' : '' ?>>Present on Satellite</option>
@@ -1249,8 +955,8 @@ if (file_exists('import_satellite.php')) {
                     </select>
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label for="filter-content-view" style="font-size:12px;color:#abb2b9;font-weight:bold;">Content View:</label>
+                <div class="dashboard-filter-field">
+                    <label for="filter-content-view">Content View:</label>
                     <select id="filter-content-view" name="content_view" class="dashboard-filter-select">
                         <option value="">All Content Views</option>
                         <?php foreach ($contentViewOptions as $value): ?>
@@ -1259,9 +965,9 @@ if (file_exists('import_satellite.php')) {
                     </select>
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label style="font-size: 12px; color: #abb2b9; font-weight: bold;">OS Major Version:</label>
-                    <select name="os" class="dashboard-filter-select">
+                <div class="dashboard-filter-field">
+                    <label for="filter-os">OS Major Version:</label>
+                    <select id="filter-os" name="os" class="dashboard-filter-select">
                         <option value="all"     <?= $filter_os == 'all'     ? 'selected' : '' ?>>All Versions</option>
                         <option value="7"       <?= $filter_os == '7'       ? 'selected' : '' ?>>RHEL 7</option>
                         <option value="8"       <?= $filter_os == '8'       ? 'selected' : '' ?>>RHEL 8</option>
@@ -1271,9 +977,9 @@ if (file_exists('import_satellite.php')) {
                     </select>
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label style="font-size: 12px; color: #abb2b9; font-weight: bold;">Location:</label>
-                    <select name="location" class="dashboard-filter-select">
+                <div class="dashboard-filter-field">
+                    <label for="filter-location">Location:</label>
+                    <select id="filter-location" name="location" class="dashboard-filter-select">
                         <option value="all" <?= $filter_location == 'all' ? 'selected' : '' ?>>All Locations</option>
                         <?php foreach ($locations_list as $loc): ?>
                             <option value="<?= htmlspecialchars($loc) ?>" <?= $filter_location == $loc ? 'selected' : '' ?>><?= htmlspecialchars($loc) ?></option>
@@ -1283,45 +989,13 @@ if (file_exists('import_satellite.php')) {
 
             </div>
 
-            <div style="display: flex; gap: 8px; margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
-                <a href="index.php" style="flex: 1; text-align: center; padding: 8px 10px; background: rgba(255,255,255,0.07); color: #abb2b9; border-radius: 4px; font-size: 13px; font-weight: bold; text-decoration: none; border: 1px solid rgba(255,255,255,0.1);">Reset</a>
-                <button type="submit" style="flex: 2; background: #3498db; color: white; padding: 8px 10px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 13px;">Apply Filters</button>
+            <div class="dashboard-filters-actions">
+                <a href="index.php" class="btn-header">Reset</a>
+                <button type="submit" class="btn-header">Apply Filters</button>
             </div>
         </form>
-    </div>
+    </section>
 
-    <!-- CARD 5: Maintenance & Export -->
-    <div class="card" style="display: flex; flex-direction: column; gap: 8px;">
-        <p style="font-size: 11px; color: #85929e; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 4px 0;">⚙️ Maintenance &amp; export</p>
-
-        <?php if ($is_admin): ?>
-        <div style="display:flex;flex-direction:column;gap:6px;">
-            <div style="font-size:10px;color:#7f8c8d;text-transform:uppercase;letter-spacing:.4px;font-weight:bold;">Import CSV</div>
-            <form action="import_satellite.php" method="post" enctype="multipart/form-data" style="margin:0;">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
-                <input type="file" id="dashboard-satellite-csv" name="satellite_csv" accept=".csv,text/csv" hidden
-                       onchange="if (this.files.length) this.form.requestSubmit()">
-                <button type="button" onclick="document.getElementById('dashboard-satellite-csv').click()"
-                        style="display:flex;align-items:center;gap:8px;width:100%;padding:9px 12px;border-radius:6px;border:1px solid rgba(255,255,255,.1);background:rgba(230,126,34,.12);color:#f5b041;font-size:12px;cursor:pointer;text-align:left;font-weight:bold;">
-                    <span aria-hidden="true">📥</span> Satellite Inventory Import
-                </button>
-            </form>
-        </div>
-        <?php endif; ?>
-
-        <div style="display: flex; flex-direction: column; gap: 6px;">
-            <div style="font-size: 10px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.4px; font-weight: bold;">Export CSV</div>
-            <?php if ($externalDashboardVisibility['unified']): ?>
-            <button type="button" onclick="exportUnifiedInventoryCSV()" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(39,174,96,0.1); color: #2ecc71; font-size: 12px; cursor: pointer; text-align: left; font-weight: bold;">
-                📊 Unified Inventory View
-            </button>
-            <?php endif; ?>
-            <button type="button" onclick="exportSatelliteInventoryCSV()" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(52,152,219,0.1); color: #3498db; font-size: 12px; cursor: pointer; text-align: left; font-weight: bold;">
-                📊 Satellite Inventory View
-            </button>
-        </div>
-
-    </div>
 
 </div>
 
@@ -1389,35 +1063,7 @@ if (file_exists('import_satellite.php')) {
 
             <?php
             $s_counter = 1;
-            foreach ($sat_lookup as $norm_name => $sat_data) {
-                if (!isset($infra_lookup[$norm_name])) {
-                    if ($satelliteAnomaly !== '' && !isset($anomalyHosts[$satelliteAnomaly][$norm_name])) continue;
-
-                    // --- Calcolo stale checkin per questa riga ---
-                    $s_stale_checkin = false;
-                    $s_checkin_display = 'N/A';
-                    $s_checkin_raw = $sat_data['last_checkin'] ?? '';
-                    if (!empty($s_checkin_raw) && $s_checkin_raw !== 'N/A' && $s_checkin_raw !== 'N/D') {
-                        $s_checkin_display = $s_checkin_raw;
-                        $s_checkin_obj = DateTime::createFromFormat('Y-m-d', substr($s_checkin_raw, 0, 10));
-                        if ($s_checkin_obj && $s_checkin_obj < $satellite_checkin_limit_obj) {
-                            $s_stale_checkin = true;
-                        }
-                    } else {
-                        // N/A o vuoto = anomalia
-                        $s_stale_checkin = true;
-                        $s_checkin_display = 'N/A';
-                    }
-
-                    // --- Filtri ---
-                    if (!empty($filter_search) && strpos(strtolower($sat_data['hostname']), strtolower($filter_search)) === false) continue;
-                    if ($filter_os != 'all' && detect_os_major($sat_data['os'] ?? '') != $filter_os) continue;
-                    if ($filter_missing == 'unhealthy' && !$s_stale_checkin) continue;
-                    if ($filter_missing == 'healthy'   &&  $s_stale_checkin) continue;
-                    if ($filter_missing === 'has_content_view' && !$hasContentView($sat_data['content_view_environment'] ?? null)) continue;
-                    if ($filter_missing === 'null_content_view' && $hasContentView($sat_data['content_view_environment'] ?? null)) continue;
-                    if ($filterContentView !== '' && trim($sat_data['content_view_environment'] ?? '') !== $filterContentView) continue;
-
+            foreach ($satelliteInventoryRows() as [$sat_data, $s_stale_checkin, $s_checkin_display]) {
                     $s_hkey        = strtolower(trim($sat_data['hostname'] ?? ''));
                     $s_is_excluded = isset($exclusions_lookup[$s_hkey]);
                     $s_class       = $s_is_excluded ? 'excluded-row' : '';
@@ -1482,8 +1128,7 @@ if (file_exists('import_satellite.php')) {
                         </td>
 
                         </tr>
-                    <?php }
-                } ?>
+                    <?php } ?>
                 </tbody>
             </table>
         </div>
@@ -1539,68 +1184,8 @@ if (file_exists('import_satellite.php')) {
             $page = max(1, (int)($_GET['page'] ?? 1));
             $perPage = 100;
             $filtered_main_count = 0;
-            foreach ($merged_rows as $merged) {
-                $row = $merged['external'];
-                $sat = $merged['satellite'];
-
-                // Gli infrastructure host (Satellite/Capsule) non appaiono nella tabella normale
-                if (!empty($merged['is_infra'])) continue;
-
+            foreach ($unifiedInventoryRows() as [$row, $sat]) {
                 $is_missing = !$sat;
-
-                // --- PRE-CALCOLO STATO SALUTE SATELLITE (Soglia 30 Giorni) ---
-                // Gli host MISSING non entrano nel filtro unhealthy: il loro problema
-                // è l'assenza da Satellite, non il check-in. Usare il filtro "Missing" per loro.
-                $is_stale_checkin = false;
-                if (!$sat) {
-                    // Missing in Satellite: non è un problema di check-in
-                    $is_stale_checkin = false;
-                } elseif (!empty($sat['last_checkin']) && $sat['last_checkin'] !== 'N/A') {
-                    $checkin_date_part = substr($sat['last_checkin'], 0, 10);
-                    $checkin_obj = DateTime::createFromFormat('Y-m-d', $checkin_date_part);
-                    if ($checkin_obj && $checkin_obj < $satellite_checkin_limit_obj) {
-                        $is_stale_checkin = true; // Presente in Satellite ma check-in scaduto
-                    }
-                } else {
-                    // Presente in Satellite ma last_checkin è N/A o vuoto → anomalia reale
-                    $is_stale_checkin = true;
-                }
-
-
-
-                // --- Filtri ---
-                // 1. Filtro di Ricerca Hostname
-                if (!empty($filter_search)) {
-                    $term = strtolower($filter_search);
-                    $name_i = strtolower($row['hostname'] ?? '');
-                    $name_s = ($sat) ? strtolower($sat['hostname'] ?? '') : '';
-                    if (strpos($name_i, $term) === false && strpos($name_s, $term) === false) continue;
-                }
-
-                // Logica del filtro "Missing Status / Telemetry" ad un bivio a 4 opzioni
-                if ($filter_missing == 'missing'   && !$is_missing) continue;
-                if ($filter_missing == 'matched'   &&  $is_missing) continue;
-                // Unhealthy e Healthy: escludono sempre gli host missing (usare filtro "Missing" per quelli)
-                if ($filter_missing == 'unhealthy' && ($is_missing || !$is_stale_checkin)) continue;
-                if ($filter_missing == 'healthy'   && ($is_missing ||  $is_stale_checkin)) continue;
-                if ($filter_missing === 'has_content_view' && ($is_missing || !$hasContentView($sat['content_view_environment'] ?? null))) continue;
-                if ($filter_missing === 'null_content_view' && ($is_missing || $hasContentView($sat['content_view_environment'] ?? null))) continue;
-                if ($filterContentView !== '' && ($is_missing || trim($sat['content_view_environment'] ?? '') !== $filterContentView)) continue;
-
-                // 3. Filtro Versione Sistema Operativo (OS Major)
-                if ($filter_os != 'all' && detect_os_major($row['os'] ?? '') != $filter_os) continue;
-
-                // 4. CORRETTO: Nuovo Filtro per la Location in PHP Memory
-                if ($filter_location !== 'all') {
-                    // Recuperiamo la location di Satellite se esiste, altrimenti impostiamo 'N/A'
-                    $current_location = ($sat && !empty($sat['location'])) ? $sat['location'] : 'N/A';
-
-                    // Se la location del server corrente non è quella cercata, saltiamo la riga
-                    if ($current_location !== $filter_location) {
-                        continue;
-                    }
-                }
-
                 $filtered_main_count++;
                 $offset = ($page - 1) * $perPage;
                 if ($filtered_main_count <= $offset || $filtered_main_count > $offset + $perPage) continue;
@@ -1966,89 +1551,6 @@ function saveNote(hostname, value, type, safeId) {
 </script>
 
 <script>
-function exportUnifiedInventoryCSV() {
-    // 1. Prendi i dati dalla tabella principale (Unified Inventory)
-    const table = document.getElementById("mainInventoryTable");
-    let csv = [];
-
-    // Intestazioni personalizzate per il CSV
-    csv.push("External Hostname,External OS,External IP,Scan Date,Sat Hostname,Sat OS,Sat IP,Kernel,CV Env,Location,Last Checkin,Migration Date,Notes");
-
-    const rows = table.querySelectorAll("tbody tr");
-
-    rows.forEach(row => {
-        // Estraiamo i dati dalle celle (saltiamo l'indice # e le Actions)
-        const cols = row.querySelectorAll("td");
-        if (cols.length < 10) return;
-
-        let rowData = [
-            cols[1].innerText, // External Hostname
-            cols[2].innerText, // External OS
-            cols[3].innerText, // External IP
-            cols[4].innerText.replace('⚠️', ''), // Scan Date
-            cols[5].innerText === 'MISSING' ? '' : cols[5].innerText, // Sat Hostname
-            cols[6].innerText === 'MISSING' ? '' : cols[6].innerText, // Sat OS
-            cols[7].innerText === 'MISSING' ? '' : cols[7].innerText, // Sat IP
-            cols[8].innerText === 'MISSING' ? '' : cols[8].innerText, // Kernel
-            cols[9].innerText === 'MISSING' ? '' : cols[9].innerText, // CV Env
-            cols[10].innerText === 'MISSING' ? '' : cols[10].innerText, // Location
-            cols[11].innerText.replace('⏳', ''), // Last Checkin
-            // Per le note prendiamo i valori reali dagli input/textarea
-            cols[12].querySelector('input') ? cols[12].querySelector('input').value : '',
-            cols[12].querySelector('textarea') ? cols[12].querySelector('textarea').value.replace(/\n/g, " ") : ''
-        ];
-
-        // Pulizia dati (virgole e virgolette per evitare di rompere il CSV)
-        let formattedRow = rowData.map(text => `"${(text || '').trim().replace(/"/g, '""')}"`);
-        csv.push(formattedRow.join(","));
-    });
-
-    // 2. Creazione del file e download
-    const csvContent = "data:text/csv;charset=utf-8," + csv.join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-
-    const date = new Date().toISOString().slice(0, 10);
-    link.setAttribute("download", `unified_inventory_${date}.csv`);
-    document.body.appendChild(link);
-
-    link.click();
-    document.body.removeChild(link);
-}
-</script>
-
-<script>
-function exportSatelliteInventoryCSV() {
-    const table = document.getElementById('satelliteOnlyTable');
-    if (!table) return;
-
-    const rows = [['Satellite Hostname', 'OS', 'IP', 'Kernel', 'Content View', 'Location', 'Last Check-in', 'Migration Date', 'Notes']];
-    for (const row of table.tBodies[0].rows) {
-        const cells = row.cells;
-        if (cells.length < 10) continue;
-        rows.push([
-            ...Array.from(cells).slice(2, 9).map(cell => cell.innerText.trim()),
-            cells[9].querySelector('input')?.value ?? '',
-            cells[9].querySelector('textarea')?.value ?? '',
-        ]);
-    }
-
-    const csv = rows.map(row => row.map(value => {
-        const safe = /^[=+\-@\t\r\n]/.test(value) ? "'" + value : value;
-        return '"' + safe.replace(/"/g, '""') + '"';
-    }).join(',')).join('\r\n');
-    const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8'}));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'satellite_inventory_' + new Date().toISOString().slice(0, 10) + '.csv';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-
 // ============================================================
 // INFRASTRUCTURE CARD — edit inline Location e Last check-in
 // ============================================================

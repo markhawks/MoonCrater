@@ -24,13 +24,17 @@ MoonCrater provides a unified operational view of Linux patching inventories. It
 missing and unhealthy hosts, tracks RHEL migration progress over time, keeps Satellite and Capsule
 infrastructure visible, and supports migration planning notes without replacing the source systems.
 
-Current application version: **1.54**.
+Current application version: **1.55**.
 
 ## Features
 
 - Unified External and Red Hat Satellite inventory.
 - Host states: `active`, `unhealthy`, `missing`, and `excluded`.
 - Dedicated management for Satellite and Capsule infrastructure hosts.
+- Guided **Satellite Server Onboarding** with a live Hammer precheck, simulation, real registration, per-host console, and Quiet mode.
+- **Satellite Inventory Management** for daily on-demand CSV generation, browsing and importing Satellite exports, manual Satellite and External uploads, and filtered CSV downloads.
+- **Satellite Server Cleaning** for live-verified removal of stale hosts, with automatic local reconciliation and a persistent removal log.
+- Configurable Satellite and multiple Capsule roles in Settings, collapsible infrastructure cards, and improved health and anomaly counters.
 - RHEL 7, 8, 9, and 10 inventory and kernel statistics.
 - Historical Satellite imports with migration charts and per-release differences.
 - Dedicated External/Satellite Diff Inventory View grouped by Linux family and release.
@@ -72,12 +76,13 @@ No container runtime is required.
 
 ### RPM on RHEL 10.3
 
-For a fresh installation, download `mooncrater-1.54-1.el10.noarch.rpm` from the
-[MoonCrater 1.54 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.54).
+For a fresh installation, obtain `mooncrater-1.55-1.el10.noarch.rpm` and its SHA-256 checksum from the
+[MoonCrater 1.55 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) or build them locally.
 With the RHEL package repositories enabled, run:
 
 ```bash
-sudo dnf install ./mooncrater-1.54-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 
@@ -114,6 +119,8 @@ sudo systemctl reload httpd
 ```
 
 For the complete procedure, see [Installation](docs/INSTALL.md).
+For Hammer, registration, cleaning, daily export and CSV import, see the
+[Satellite installation and configuration how-to](docs/SATELLITE_SETUP.md).
 
 On a RHEL 10 host installed with the dedicated installer, update from the original Git clone. The
 updater backs up PostgreSQL and preserves users, application data and credentials:
@@ -170,21 +177,22 @@ The current Satellite CSV represents the current source state:
 - a previously known host absent from the new CSV becomes `missing`;
 - hosts assigned the `satellite` or `capsule` role are preserved by normal reconciliation.
 
-Administrators can import the current inventory from the dashboard. CLI usage is also available:
+Administrators can import finalized exports from Satellite or upload a CSV in **Satellite Inventory Management**. CLI usage is also available:
 
 ```bash
 php public/import_satellite.php /path/to/satellite-inventory.csv
 ```
 
-External CSV files can also be imported from the dashboard or CLI. Existing `excluded` and
+External CSV files can also be imported from **Satellite Inventory Management** or CLI. Existing `excluded` and
 `decommissioned` states are preserved, and hosts absent from a new External file are left unchanged:
 
 ```bash
 php public/import_external.php /path/to/external.csv
 ```
 
-Historical CSV files must be imported from the Migration Trends page. Historical imports create
-snapshots only and never alter the current operational inventory.
+Older finalized exports selected in **Satellite Inventory Management** are imported as historical
+snapshots. The Migration Trends page also accepts historical CSV uploads. Historical imports
+create snapshots without altering the current operational inventory.
 
 Snapshot dates can be inferred from filenames containing `DDMMYYYY`, `YYYY-MM-DD`, or `YYYYMMDD`.
 The chart positions points proportionally along the real time axis. The page also supports folder

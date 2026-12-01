@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/../app/bootstrap.php';
+require_once APP_ROOT . '/app/Domain/infrastructure.php';
 $current_user = require_admin($pdo);
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') require_csrf();
 
@@ -16,6 +17,41 @@ try {
 
 $message      = null;
 $message_type = 'ok';
+
+$infrastructureMessage = '';
+$infrastructureMessageType = 'ok';
+if (($_POST['action'] ?? '') === 'save_satellite_infrastructure') {
+    try {
+        $satellite = $_POST['satellite_hostname'] ?? '';
+        $capsules = $_POST['capsule_hostnames'] ?? '';
+        if (!is_string($satellite) || !is_string($capsules) || strlen($capsules) > 65536) {
+            throw new InvalidArgumentException('Invalid Satellite infrastructure settings.');
+        }
+        $roles = save_satellite_infrastructure($pdo, $satellite, $capsules);
+        audit_event('settings.satellite_infrastructure.update', $roles);
+        $infrastructureMessage = 'Satellite infrastructure settings saved.';
+    } catch (InvalidArgumentException $e) {
+        $infrastructureMessage = $e->getMessage();
+        $infrastructureMessageType = 'error';
+    } catch (PDOException $e) {
+        error_log('Infrastructure settings update failed: ' . $e->getMessage());
+        $infrastructureMessage = 'Unable to save Satellite infrastructure settings.';
+        $infrastructureMessageType = 'error';
+    }
+}
+
+$infrastructureHosts = [];
+try {
+    $infrastructureHosts = $pdo->query('SELECT hostname, role FROM inventory_satellite ORDER BY lower(hostname), hostname')->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log('Unable to load infrastructure inventory: ' . $e->getMessage());
+}
+$infrastructureSatellite = '';
+$infrastructureCapsules = [];
+foreach ($infrastructureHosts as $host) {
+    if ($host['role'] === 'satellite' && $infrastructureSatellite === '') $infrastructureSatellite = $host['hostname'];
+    if ($host['role'] === 'capsule') $infrastructureCapsules[] = $host['hostname'];
+}
 
 if (($_POST['action'] ?? '') === 'save_external_dashboard') {
     $selected = $_POST['external_sections'] ?? [];
@@ -320,17 +356,50 @@ $users = $pdo->query("SELECT id, username, role, created_at, last_password_reset
         </div>
     </section>
 
+    <section class="settings-section" id="satellite-infrastructure">
+        <div class="settings-section-header">
+            <h2 class="settings-section-title">Satellite &amp; Capsules</h2>
+        </div>
+        <div class="settings-section-body">
+            <p class="infrastructure-settings-help">Assign infrastructure roles on the dashboard using hostnames from the Satellite inventory.</p>
+            <?php if ($infrastructureMessage !== ''): ?>
+                <p class="alert alert-<?= $infrastructureMessageType ?>" role="<?= $infrastructureMessageType === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($infrastructureMessage) ?></p>
+            <?php endif; ?>
+            <?php if ($infrastructureHosts): ?>
+                <form method="post" action="#satellite-infrastructure" class="infrastructure-settings-form">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
+                    <input type="hidden" name="action" value="save_satellite_infrastructure">
+                    <div class="infrastructure-settings-fields">
+                        <div class="infrastructure-settings-field">
+                            <label for="satellite-hostname">Satellite server</label>
+                            <input id="satellite-hostname" name="satellite_hostname" list="satellite-inventory-hosts" value="<?= htmlspecialchars($infrastructureSatellite) ?>" maxlength="253" autocomplete="off" spellcheck="false">
+                            <datalist id="satellite-inventory-hosts">
+                                <?php foreach ($infrastructureHosts as $host): ?>
+                                    <option value="<?= htmlspecialchars($host['hostname']) ?>">
+                                <?php endforeach; ?>
+                            </datalist>
+                        </div>
+                        <div class="infrastructure-settings-field">
+                            <label for="capsule-hostnames">Capsules</label>
+                            <textarea id="capsule-hostnames" name="capsule_hostnames" rows="3" spellcheck="false" aria-describedby="capsule-hostnames-hint"><?= htmlspecialchars(implode("\n", $infrastructureCapsules)) ?></textarea>
+                            <span class="infrastructure-settings-hint" id="capsule-hostnames-hint">One hostname per line.</span>
+                        </div>
+                    </div>
+                    <div class="infrastructure-settings-actions">
+                        <button type="submit" class="btn-add-user">Save Satellite &amp; Capsules</button>
+                    </div>
+                </form>
+            <?php else: ?>
+                <p>No Satellite inventory hosts are available to assign.</p>
+            <?php endif; ?>
+        </div>
+    </section>
+
     <section class="settings-section" id="inventory-data">
         <div class="settings-section-header">
             <h2 class="settings-section-title">Inventory Data</h2>
         </div>
         <div class="settings-section-body">
-            <?php if (isset($_GET['import_success'])): ?>
-                <p role="status">Satellite import completed. <?= (int) $_GET['import_success'] ?> imported, <?= (int) ($_GET['import_skipped'] ?? 0) ?> skipped.</p>
-            <?php endif; ?>
-            <?php if (isset($_GET['external_success'])): ?>
-                <p role="status">External import completed. <?= (int) $_GET['external_success'] ?> imported, <?= (int) ($_GET['external_inserted'] ?? 0) ?> inserted, <?= (int) ($_GET['external_updated'] ?? 0) ?> updated, <?= (int) ($_GET['external_skipped'] ?? 0) ?> skipped.</p>
-            <?php endif; ?>
             <?php if (($_GET['backup'] ?? '') === 'success'): ?>
                 <p role="status">Inventory and notes snapshot created.</p>
             <?php endif; ?>
@@ -345,15 +414,6 @@ $users = $pdo->query("SELECT id, username, role, created_at, last_password_reset
             <?php elseif ($resetResult === 'failed'): ?>
                 <p role="alert">Inventory reset failed. Check the server log.</p>
             <?php endif; ?>
-            <h3>Import Inventory</h3>
-            <?php foreach (['Satellite' => 'satellite', 'External' => 'external'] as $label => $source): ?>
-                <form action="import_<?= $source ?>.php" method="post" enctype="multipart/form-data" class="customer-logo-upload-form">
-                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
-                    <label for="inventory-<?= $source ?>"><?= $label ?> CSV</label>
-                    <input id="inventory-<?= $source ?>" type="file" name="<?= $source ?>_csv" accept=".csv,text/csv" required>
-                    <button type="submit" class="btn-add-user">Import <?= $label ?> CSV</button>
-                </form>
-            <?php endforeach; ?>
             <h3>Inventory Backups</h3>
             <p>Create a snapshot of both inventories and server notes in PostgreSQL.</p>
             <form action="backup_db.php" method="post">

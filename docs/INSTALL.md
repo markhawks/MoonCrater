@@ -26,3 +26,9 @@ users and runtime data. See `setup/rhel10/README.md` for details.
 Back up PostgreSQL, replace the application files while preserving local configuration, run
 `php bin/migrate.php`, execute `setup/check.sh`, then reload Apache. Roll back application files
 and restore the database backup together if a schema migration cannot be reversed safely.
+
+## Satellite features after installation
+
+Use the [Satellite how-to](SATELLITE_SETUP.md) to configure the optional Hammer precheck,
+registration and cleaning worker, and the Satellite Inventory Management page. Assign Satellite
+and Capsule display roles from **Settings → Satellite & Capsules** after the first inventory import.

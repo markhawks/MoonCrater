@@ -59,7 +59,7 @@
         activation_keys: "{{ activation_key }}"
         smart_proxy: "{{ capsule[location_name] }}"
         validate_certs: true
-        insecure: false
+        insecure: true
         force: true
         setup_insights: true
         setup_remote_execution: true
@@ -100,7 +100,7 @@
       delegate_to: localhost
       no_log: true
       register: registered_host
-      until: registered_host is succeeded
+      until: registered_host is succeeded and registered_host.host.id is defined
       retries: 5
       delay: 3
 
@@ -120,7 +120,7 @@
     - name: Verify unambiguous registration and collection IDs
       ansible.builtin.assert:
         that:
-          - registered_host.hosts | length == 1
+          - registered_host.host.id is defined
           - collection_lookup.resources | length == 1
       no_log: true
 
@@ -134,7 +134,7 @@
         validate_certs: true
         body_format: json
         body:
-          host_ids: ["{{ registered_host.hosts[0].id | int }}"]
+          host_ids: ["{{ registered_host.host.id | int }}"]
         status_code: [200, 204]
       delegate_to: localhost
       no_log: true

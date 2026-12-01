@@ -98,12 +98,22 @@ function satellite_snapshot_read_csv(string $file, DateTimeImmutable $snapshotDa
     return ['host_count' => count($hosts), 'skipped_count' => $skipped, 'counts' => $counts];
 }
 
-function satellite_snapshot_store(PDO $pdo, string $filename, DateTimeImmutable $date, array $snapshot): array
+function satellite_snapshot_store(PDO $pdo, string $filename, DateTimeImmutable $date, array $snapshot, bool $keepExisting = false): array
 {
     $timezone = new DateTimeZone(date_default_timezone_get());
     $importedAt = $date->setTimezone($timezone);
     $pdo->beginTransaction();
     try {
+        if ($keepExisting) {
+            $pdo->exec('LOCK TABLE satellite_import_runs IN SHARE ROW EXCLUSIVE MODE');
+            $existing = $pdo->prepare('SELECT id FROM satellite_import_runs WHERE source_filename = ?');
+            $existing->execute([basename($filename)]);
+            $existingId = $existing->fetchColumn();
+            if ($existingId !== false) {
+                $pdo->rollBack();
+                return ['run_id' => (int) $existingId, 'replaced' => 0, 'skipped' => true];
+            }
+        }
         $delete = $pdo->prepare('DELETE FROM satellite_import_runs WHERE source_filename = ?');
         $delete->execute([basename($filename)]);
         $replaced = $delete->rowCount();
@@ -120,6 +130,7 @@ function satellite_snapshot_store(PDO $pdo, string $filename, DateTimeImmutable 
         $runId = (int) $run->fetchColumn();
         $insert = $pdo->prepare('INSERT INTO satellite_os_snapshots (run_id, os_major, os_version, host_count) VALUES (?, ?, ?, ?)');
         foreach ($snapshot['counts'] as $version => $count) {
+            $version = (string) $version;
             $insert->execute([$runId, explode('.', $version, 2)[0], $version, $count]);
         }
         $pdo->commit();

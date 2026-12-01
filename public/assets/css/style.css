@@ -49,6 +49,13 @@ body.no-scroll { overflow: hidden; }
     padding: 20px;
 }
 
+.onboarding-page {
+    box-sizing: border-box;
+    width: 98%;
+    margin: auto;
+    padding: 20px clamp(12px, 2vw, 20px);
+}
+
 h1, h2 { color: var(--text-main); }
 h1 { text-align: center; }
 
@@ -67,6 +74,14 @@ h1 { text-align: center; }
 }
 
 .card table { margin-bottom: 0; }
+
+.onboarding-page > .card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+
+.onboarding-page > .card > * { margin: 0; }
 
 
 /* ============================================================
@@ -98,6 +113,7 @@ h1 { text-align: center; }
     color: #b47ee5;
 }
 .btn-header strong { color: #d7bdf7; font-weight: 600; }
+#changelog-modal::backdrop { background: rgba(0, 0, 0, 0.7); }
 
 
 /* ============================================================
@@ -496,7 +512,73 @@ td.warn-text {
     flex: 1 1 auto;
 }
 
+.dashboard-overview {
+    display: grid;
+    grid-template-columns: minmax(0, 2.25fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 12px;
+    margin-bottom: 20px;
+}
+
+.dashboard-overview > .card { min-width: 0; margin-bottom: 0; }
+.dashboard-overview-title { margin: 0 0 14px; font-size: 15px; }
+.agent-health-card { display: flex; flex-direction: column; }
+.agent-health-anomalies { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.agent-health-anomaly {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    padding: 10px 12px;
+    background: rgba(230, 126, 34, .06);
+    border: 1px solid rgba(230, 126, 34, .19);
+    border-radius: 6px;
+    color: var(--text-main);
+    text-decoration: none;
+}
+.agent-health-anomaly:hover, .agent-health-anomaly:focus-visible { background: rgba(230, 126, 34, .14); }
+.agent-health-anomaly-primary { grid-column: span 2; background: rgba(231, 76, 60, .08); border-color: rgba(231, 76, 60, .26); }
+.agent-health-anomaly-primary:hover, .agent-health-anomaly-primary:focus-visible { background: rgba(231, 76, 60, .15); }
+.agent-health-anomaly strong { color: #f0a35e; font-size: 27px; line-height: 1; font-variant-numeric: tabular-nums; }
+.agent-health-anomaly-primary strong { color: #ff8276; }
+.agent-health-anomaly-label { font-size: 12px; font-weight: 700; }
+.agent-health-anomaly-description { color: #aab8c5; font-size: 11px; line-height: 1.35; }
+.agent-health-summary { width: 100%; margin-top: auto; border-collapse: collapse; font-size: 12px; }
+.agent-health-summary th, .agent-health-summary td { padding: 6px; border-top: 1px solid var(--border-color); }
+.agent-health-summary th { text-align: left; }
+.agent-health-summary thead th { color: #aab8c5; font-size: 11px; }
+.agent-health-summary th:not(:first-child), .agent-health-summary td { text-align: right; }
+.agent-health-count { display: inline-block; min-width: 2rem; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.agent-health-count-ok { color: #54d89b; background: rgba(46, 204, 113, .1); }
+.agent-health-count-warning { color: #ff8276; background: rgba(231, 76, 60, .12); }
+.dashboard-filters { align-self: start; }
+.dashboard-filters-fields { display: grid; gap: 8px; }
+.dashboard-filter-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.dashboard-filter-field label { color: #abb2b9; font-size: 11px; font-weight: 700; }
+.dashboard-filter-field input, .dashboard-filter-field select {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: #243442;
+    color: #f1f5f9;
+    font: inherit;
+    font-size: 12px;
+}
+.dashboard-filter-select option { background: #243442; color: #f1f5f9; }
+.dashboard-filters-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+@media (max-width: 1100px) {
+    .dashboard-overview { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+}
+
+@media (max-width: 650px) {
+    .dashboard-overview { grid-template-columns: minmax(0, 1fr); }
+    .agent-health-anomalies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .inventory-onboarding-link {
+    box-sizing: content-box;
     display: grid;
     flex: 0 1 190px;
     place-items: center;
@@ -505,6 +587,7 @@ td.warn-text {
     border-radius: 6px;
     background: #246292;
     color: #fff;
+    font: inherit;
     font-weight: 700;
     text-align: center;
     text-decoration: none;
@@ -513,6 +596,27 @@ td.warn-text {
 .inventory-onboarding-link:hover,
 .inventory-onboarding-link:focus-visible {
     background: #2c75a9;
+}
+
+.inventory-cleaning-link {
+    border-color: #e74c3c;
+    background: #9e332b;
+}
+
+.inventory-cleaning-link:hover,
+.inventory-cleaning-link:focus-visible {
+    background: #b64035;
+}
+
+.inventory-export-link {
+    border-color: #52be80;
+    background: #21643d;
+    cursor: pointer;
+}
+
+.inventory-export-link:hover,
+.inventory-export-link:focus-visible {
+    background: #287c4c;
 }
 
 @media (max-width: 900px) {
