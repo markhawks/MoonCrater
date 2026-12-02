@@ -268,10 +268,10 @@ $users = $pdo->query("SELECT id, username, role, created_at, last_password_reset
     <!-- HEADER PAGINA -->
     <div class="settings-header">
         <div class="settings-header-left">
-            <img src="assets/img/mooncrater-icon-v2.png" alt="MoonCrater" style="height:36px; width:36px; object-fit:contain;">
+            <a href="index.php" aria-label="MoonCrater dashboard"><img src="assets/img/mooncrater-icon-v2.png" alt="" style="display:block; height:36px; width:36px; object-fit:contain;"></a>
             <div>
                 <div class="settings-title">⚙️ Settings</div>
-                <div class="settings-subtitle">MoonCrater — Administration</div>
+                <div class="settings-subtitle"><a href="index.php" style="color:inherit; text-decoration:none;">MoonCrater</a> — Administration</div>
             </div>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">

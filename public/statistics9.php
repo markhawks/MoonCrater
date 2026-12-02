@@ -122,6 +122,7 @@ uksort($minor_distribution, 'strnatcasecmp');
 <body>
 
 <div class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
 
     <div class="header-panel">
         <div>

@@ -167,6 +167,7 @@ foreach ($kernel_stats as $stat) {
 <body>
 
 <div class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
 
     <!-- HEADER — allineato con statistics7/8/9/10/zabbix -->
     <div class="header-panel">

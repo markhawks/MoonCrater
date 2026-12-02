@@ -3,9 +3,182 @@ declare(strict_types=1);
 
 const ONBOARDING_REGISTRATION_FLAG = '/etc/mooncrater/onboarding-registration.enabled';
 const ONBOARDING_REGISTRATION_PROFILE = '/etc/mooncrater/onboarding-registration.yml';
-const ONBOARDING_REGISTRATION_MAX_HOSTS = 20;
+const ONBOARDING_REGISTRATION_BATCH_SIZE = 20;
+const ONBOARDING_REGISTRATION_MAX_HOSTS = 100;
 const ONBOARDING_SSH_PUBLIC_KEY = '/etc/mooncrater/onboarding-credentials.pub.pem';
 const ONBOARDING_SSH_PRIVATE_KEY = '/etc/mooncrater/onboarding-credentials.key.pem';
+
+function onboardingQueueJobs(PDO $pdo, string $user, array $targets, ?string $credentials): int
+{
+    $registration = $credentials !== null;
+    if (!$targets || ($registration && count($targets) > ONBOARDING_REGISTRATION_MAX_HOSTS)) {
+        throw new InvalidArgumentException('Invalid onboarding target count.');
+    }
+    $batches = $registration ? array_chunk($targets, ONBOARDING_REGISTRATION_BATCH_SIZE) : [$targets];
+    $group = count($batches) > 1 ? bin2hex(random_bytes(16)) : null;
+    $firstId = null;
+    $insert = $pdo->prepare('INSERT INTO onboarding_simulations
+        (created_by, targets, mode, ssh_credentials, registration_group, batch_number)
+        VALUES (?, CAST(? AS jsonb), ?, ?, CAST(? AS uuid), ?) RETURNING id');
+    $pdo->beginTransaction();
+    try {
+        foreach ($batches as $index => $batch) {
+            $insert->execute([$user, json_encode($batch, JSON_THROW_ON_ERROR),
+                $registration ? 'registration' : 'simulation', $credentials, $group,
+                $group === null ? null : $index + 1]);
+            $id = (int) $insert->fetchColumn();
+            $insert->closeCursor();
+            $firstId ??= $id;
+        }
+        $collection = $registration ? onboardingNormalizeHostCollection($targets[0]['host_collection'] ?? '') : '';
+        if ($collection !== null && $collection !== '') {
+            $remember = $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value)
+                VALUES ('onboarding_custom_host_collections', jsonb_build_object(CAST(? AS text), true)::text)
+                ON CONFLICT (setting_key) DO UPDATE
+                SET setting_value = (app_settings.setting_value::jsonb || EXCLUDED.setting_value::jsonb)::text,
+                    updated_at = CURRENT_TIMESTAMP");
+            $remember->execute([$collection]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    return $firstId;
+}
+
+function onboardingClaimJob(PDO $pdo, string $mode): array|false
+{
+    $claim = $pdo->prepare("
+        WITH picked AS (
+            SELECT queued.id, CASE
+                WHEN (queued.batch_number IS NULL OR queued.batch_number = 1)
+                    AND queued.created_at >= CURRENT_TIMESTAMP - interval '15 minutes' THEN queued.ssh_credentials
+                WHEN preceding.credentials_released AND preceding.completed_at >= CURRENT_TIMESTAMP - interval '15 minutes'
+                    THEN queued.ssh_credentials
+            END AS authorized_credentials
+            FROM onboarding_simulations AS queued
+            LEFT JOIN onboarding_simulations AS preceding
+                ON preceding.registration_group = queued.registration_group
+                AND preceding.batch_number = queued.batch_number - 1
+            WHERE queued.mode IN (?, ?) AND queued.started_at IS NULL AND queued.completed_at IS NULL
+                AND (queued.batch_number IS NULL OR queued.batch_number = 1 OR preceding.completed_at IS NOT NULL)
+            ORDER BY CASE WHEN preceding.credentials_released
+                AND preceding.completed_at >= CURRENT_TIMESTAMP - interval '15 minutes' THEN 0 ELSE 1 END,
+                queued.id LIMIT 1 FOR UPDATE OF queued SKIP LOCKED
+        )
+        UPDATE onboarding_simulations AS job
+        SET started_at = CURRENT_TIMESTAMP, ssh_credentials = NULL,
+            credentials_released = (picked.authorized_credentials IS NOT NULL)
+        FROM picked WHERE job.id = picked.id
+        RETURNING job.id, job.targets, job.mode, picked.authorized_credentials AS ssh_credentials
+    ");
+    $claim->execute([$mode, $mode === 'registration' ? 'cleaning' : $mode]);
+    return $claim->fetch(PDO::FETCH_ASSOC);
+}
+
+function onboardingReadSatelliteMetadata(int|string|null $argument = null): ?array
+{
+    $command = ['/usr/bin/timeout', '25s', '/usr/bin/python3', '-B',
+        APP_ROOT . '/onboarding/activation_keys.py', ONBOARDING_REGISTRATION_PROFILE];
+    if ($argument !== null) {
+        $command[] = (string) $argument;
+    }
+    $process = proc_open($command, [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return null;
+    }
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    return proc_close($process) === 0 && is_string($output) ? json_decode($output, true) : null;
+}
+
+function onboardingActivationKeyCatalog(PDO $pdo): array
+{
+    $value = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'onboarding_activation_keys'
+        AND updated_at > CURRENT_TIMESTAMP - interval '10 minutes'")->fetchColumn();
+    $catalog = [];
+    foreach (is_string($value) ? (json_decode($value, true) ?? []) : [] as $key) {
+        $catalog[hash('sha256', json_encode($key, JSON_THROW_ON_ERROR))] = $key;
+    }
+    return $catalog;
+}
+
+function onboardingHostCollectionMemberships(PDO $pdo): ?array
+{
+    $snapshot = onboardingHostCollectionSnapshot($pdo);
+    if ($snapshot === null || !$snapshot['fresh']) {
+        return null;
+    }
+    return array_map(static fn (array $host): array => array_map(
+        static fn (int $id): string => $snapshot['collections'][$id], $host['collections']
+    ), $snapshot['hosts']);
+}
+
+function onboardingHostCollectionSnapshot(PDO $pdo): ?array
+{
+    $row = $pdo->query("SELECT setting_value, updated_at
+        FROM app_settings WHERE setting_key = 'onboarding_host_collections'")->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return null;
+    }
+    $snapshot = json_decode($row['setting_value'], true);
+    if (!isset($snapshot['collections'], $snapshot['hosts'])) {
+        return null;
+    }
+    $syncedAt = new DateTimeImmutable($snapshot['synced_at'] ?? $row['updated_at']);
+    return $snapshot + [
+        'updated_at' => $syncedAt->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('Y-m-d H:i:s T'),
+        'fresh' => $syncedAt > new DateTimeImmutable('-10 minutes'),
+    ];
+}
+
+function onboardingRefreshSatelliteMetadata(PDO $pdo): void
+{
+    $recent = $pdo->prepare("SELECT 1 FROM app_settings WHERE setting_key = ?
+        AND updated_at > CURRENT_TIMESTAMP - interval '1 minute'");
+    $save = $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value)
+        VALUES (?, ?) ON CONFLICT (setting_key) DO UPDATE
+        SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP");
+    foreach (['onboarding_activation_keys' => null, 'onboarding_host_collections' => '--host-collections'] as $setting => $argument) {
+        $recent->execute([$setting]);
+        if ($recent->fetchColumn() === false) {
+            $data = onboardingReadSatelliteMetadata($argument);
+            if ($argument === '--host-collections') {
+                if ($data !== null) {
+                    $data['synced_at'] = gmdate('c');
+                } else {
+                    $previous = onboardingHostCollectionSnapshot($pdo);
+                    if ($previous !== null) {
+                        $data = array_intersect_key($previous, array_flip(['collections', 'hosts', 'satellite_host_count', 'synced_at']));
+                        $data['synced_at'] ??= (new DateTimeImmutable($previous['updated_at']))->format(DATE_ATOM);
+                        $data['sync_failed'] = true;
+                    }
+                }
+            }
+            $save->execute([$setting, json_encode($data, JSON_THROW_ON_ERROR)]);
+        }
+    }
+}
+
+function onboardingNormalizeHostCollection(mixed $name): ?string
+{
+    if (!is_string($name)) {
+        return null;
+    }
+    $name = trim($name, ' ');
+    // Keep names literal in both Ansible and the Satellite search expression.
+    return $name === '' || preg_match('/\A[\p{L}\p{M}\p{N} _.-]{1,128}\z/u', $name) ? $name : null;
+}
+
+function onboardingCustomHostCollections(PDO $pdo): array
+{
+    $value = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'onboarding_custom_host_collections'")->fetchColumn();
+    $saved = is_string($value) ? json_decode($value, true) : null;
+    $collections = is_array($saved) ? array_map('strval', array_keys($saved)) : [];
+    natcasesort($collections);
+    return $collections;
+}
 
 function onboardingSealSshCredentials(mixed $username, mixed $password): ?string
 {

@@ -2,8 +2,8 @@
     <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 14px 20px; margin-bottom: 20px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px; gap: 16px;">
 
         <!-- SINISTRA: identita MoonCrater -->
-        <div style="display: flex; align-items: center; gap: 16px;">
-            <img src="assets/img/mooncrater-icon-v2.png" alt="MoonCrater" style="height: 48px; width: 48px; object-fit: contain;">
+        <a href="index.php" aria-label="MoonCrater dashboard" style="display:flex; align-items:center; gap:16px; text-decoration:none;">
+            <img src="assets/img/mooncrater-icon-v2.png" alt="" style="height: 48px; width: 48px; object-fit: contain;">
             <div style="border-left: 1px solid rgba(255,255,255,0.1); padding-left: 16px;">
                 <div style="font-size: 18px; font-weight: 700; color: #e5e8e8; letter-spacing: 0.3px; line-height: 1.2;">
                     <?= htmlspecialchars($appName, ENT_QUOTES, 'UTF-8') ?>
@@ -12,7 +12,7 @@
                     <?= htmlspecialchars($appSubtitle, ENT_QUOTES, 'UTF-8') ?>
                 </div>
             </div>
-        </div>
+        </a>
 
         <!-- CENTRO: cliente configurabile -->
         <div style="display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 8px 16px;">

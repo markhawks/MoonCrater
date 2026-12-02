@@ -15,6 +15,7 @@ $localTestsAvailable = $localTestTimerStatus === 0;
 $jobId = filter_input(INPUT_GET, 'job', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
 $quiet = ($_GET['quiet'] ?? '') === '1';
 $jobs = [];
+$registrationBatches = [];
 $job = null;
 $targets = [];
 $completed = 0;
@@ -39,7 +40,10 @@ try {
             exit;
         }
         if (($_POST['action'] ?? '') === 'clear_registration_history') {
-            $deleted = $pdo->exec("DELETE FROM onboarding_simulations WHERE mode = 'registration' AND completed_at IS NOT NULL");
+            $deleted = $pdo->exec("DELETE FROM onboarding_simulations AS job
+                WHERE job.mode = 'registration' AND job.completed_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM onboarding_simulations AS pending
+                        WHERE pending.registration_group = job.registration_group AND pending.completed_at IS NULL)");
             audit_event('onboarding_registration_history_cleared', ['deleted' => $deleted]);
             $_SESSION['onboarding_registration_history_cleared'] = $deleted;
             header('Location: onboarding_history.php', true, 303);
@@ -63,12 +67,19 @@ try {
         WHERE mode = 'simulation' AND completed_at IS NULL
           AND CURRENT_TIMESTAMP >= created_at + jsonb_array_length(targets) * interval '2 seconds'
     ");
-    $jobs = $pdo->query("SELECT id, created_by, created_at, started_at, completed_at, mode, jsonb_array_length(targets) AS total FROM onboarding_simulations WHERE mode <> 'cleaning' ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+    $jobs = $pdo->query("SELECT id, created_by, created_at, started_at, completed_at, mode, batch_number,
+        jsonb_array_length(targets) AS total FROM onboarding_simulations WHERE mode <> 'cleaning' ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
     if ($jobId !== null) {
         $statement = $pdo->prepare("SELECT *, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP - created_at) AS elapsed FROM onboarding_simulations WHERE id = ? AND mode <> 'cleaning'");
         $statement->execute([$jobId]);
         $job = $statement->fetch(PDO::FETCH_ASSOC);
         if ($job) {
+            if ($job['registration_group'] !== null) {
+                $siblings = $pdo->prepare("SELECT id, batch_number, started_at, completed_at, jsonb_array_length(targets) AS total
+                    FROM onboarding_simulations WHERE registration_group = ? ORDER BY batch_number");
+                $siblings->execute([$job['registration_group']]);
+                $registrationBatches = $siblings->fetchAll(PDO::FETCH_ASSOC);
+            }
             $targets = json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR);
             $outcomes = json_decode($job['outcomes'], true, flags: JSON_THROW_ON_ERROR);
             $completed = $job['mode'] !== 'simulation' ? count($outcomes) : min(count($targets), max(0, (int) floor((float) $job['elapsed'] / 2)));
@@ -88,9 +99,9 @@ try {
 
 $refreshHistory = false;
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $error === '') {
-    $visibleJobs = $job ? [$job] : $jobs;
+    $visibleJobs = $registrationBatches ?: ($job ? [$job] : $jobs);
     foreach ($visibleJobs as $entry) {
-        if ($entry['completed_at'] === null && ($entry['mode'] !== 'local_test' || $localTestsAvailable || $entry['started_at'] !== null)) {
+        if ($entry['completed_at'] === null && (($entry['mode'] ?? 'registration') !== 'local_test' || $localTestsAvailable || $entry['started_at'] !== null)) {
             $refreshHistory = true;
             break;
         }
@@ -150,7 +161,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $error === '') {
                     <tbody>
                     <?php foreach ($jobs as $entry): ?>
                         <tr>
-                            <td><a style="color:#85c1e9;" href="?job=<?= (int) $entry['id'] ?>#job-details">#<?= (int) $entry['id'] ?></a> · <?= htmlspecialchars($modeLabels[$entry['mode']] ?? 'Job') ?></td>
+                            <td><a style="color:#85c1e9;" href="?job=<?= (int) $entry['id'] ?>#job-details">#<?= (int) $entry['id'] ?></a> · <?= htmlspecialchars($modeLabels[$entry['mode']] ?? 'Job') ?><?= $entry['batch_number'] === null ? '' : ' · Batch ' . (int) $entry['batch_number'] ?></td>
                             <td><?= htmlspecialchars($entry['created_at']) ?></td>
                             <td><?= htmlspecialchars($entry['created_by']) ?></td>
                             <td><?= (int) $entry['total'] ?></td>
@@ -167,11 +178,40 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $error === '') {
     <?php if ($job && $targets): ?>
         <section class="card" id="job-details">
             <h2><?= htmlspecialchars($modeLabels[$job['mode']] ?? 'Job') ?> #<?= (int) $job['id'] ?></h2>
+            <?php if ($registrationBatches): ?>
+                <h3>Registration batches</h3>
+                <p><?= array_sum(array_column($registrationBatches, 'total')) ?> hosts across <?= count($registrationBatches) ?> batches.</p>
+                <div class="table-wrapper">
+                    <table class="table">
+                        <thead><tr><th scope="col">Batch</th><th scope="col">Job</th><th scope="col">Hosts</th><th scope="col">Status</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($registrationBatches as $batch): ?>
+                            <tr>
+                                <td><?= (int) $batch['batch_number'] ?></td>
+                                <td><a style="color:#85c1e9;" href="?job=<?= (int) $batch['id'] ?><?= $quiet ? '&amp;quiet=1' : '' ?>#job-details" <?= (int) $batch['id'] === $jobId ? 'aria-current="true"' : '' ?>>#<?= (int) $batch['id'] ?></a></td>
+                                <td><?= (int) $batch['total'] ?></td>
+                                <td><?= $batch['completed_at'] ? 'Completed' : ($batch['started_at'] ? 'In progress' : 'Queued') ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php endif; ?>
             <div class="history-progress">
                 <label for="progress"><?= $completed ?> of <?= count($targets) ?> completed</label>
                 <progress id="progress" value="<?= $completed ?>" max="<?= count($targets) ?>"></progress>
             </div>
             <?php if ($job['mode'] === 'registration'): ?>
+                <?php $key = $targets[0]['activation_key'] ?? null; ?>
+                <?php if ($key !== null): ?>
+                    <p>Activation Key · <?= htmlspecialchars($key['name']) ?></p>
+                    <p>Content View / Lifecycle Environment · <?= htmlspecialchars(implode(', ', array_map(
+                        static fn ($view) => ($view[0][1] ?? '—') . ' / ' . ($view[1][1] ?? '—'), $key['views']
+                    ))) ?></p>
+                <?php endif; ?>
+                <p>Host Collection · <?= htmlspecialchars($key === null
+                    ? ($targets[0]['host_collection'] ?? 'Automatic (shado)')
+                    : (implode(', ', array_column($key['collections'], 1)) ?: 'No collections assigned to the key')) ?></p>
                 <p><a class="btn-header" href="?job=<?= (int) $job['id'] ?><?= $quiet ? '' : '&amp;quiet=1' ?>#job-details"><?= $quiet ? 'Show Registration Console' : 'Switch to Quiet Mode' ?></a></p>
                 <?php if (!$quiet && $job['started_at']): ?>
                     <?php
@@ -196,6 +236,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $error === '') {
                             <td><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?></td>
                             <td><?php if ($job['mode'] === 'registration' && isset($outcomes[$index])): ?>
                                     <?= htmlspecialchars($outcomes[$index]['state'] ?? 'In progress') ?>
+                                    <?php if (isset($outcomes[$index]['bootstrap_failure'])): ?>
+                                        <div><?= htmlspecialchars($outcomes[$index]['bootstrap_failure']) ?></div>
+                                    <?php endif; ?>
                                 <?php elseif ($job['mode'] !== 'simulation'): ?>
                                 <?php if (isset($outcomes[$index])): ?>
                                     <?= $outcomes[$index]['exit_code'] === 0 ? 'Passed' : 'Failed' ?> (exit <?= (int) $outcomes[$index]['exit_code'] ?>)

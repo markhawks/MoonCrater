@@ -19,16 +19,44 @@
       ansible.builtin.assert:
         that: (canonical_hostname.stdout | trim | lower) == (inventory_hostname | lower)
 
+    - name: Check whether Subscription Manager is installed
+      ansible.builtin.command: rpm -q subscription-manager
+      register: rhsm_package
+      changed_when: false
+      failed_when: rhsm_package.rc not in [0, 1]
+
+    - name: Install missing Subscription Manager with osupdate
+      ansible.builtin.command: /opt/six/sbin/osupdate install subscription-manager -y
+      when: rhsm_package.rc == 1
+
+    - name: Check Subscription Manager configuration
+      ansible.builtin.stat:
+        path: /etc/rhsm/rhsm.conf
+        follow: true
+      register: rhsm_config
+
+    - name: Require Subscription Manager configuration before repository cleanup
+      ansible.builtin.assert:
+        that:
+          - rhsm_config.stat.isreg | default(false)
+          - (rhsm_config.stat.size | default(0)) > 0
+        fail_msg: "MoonCrater preflight: /etc/rhsm/rhsm.conf is missing or empty"
+
     - name: Parse site information
       ansible.builtin.set_fact:
         site_code: "{{ site_info.stdout | regex_findall('(?im)^SiteCode=(.+)$') | first | trim }}"
-        site_description: "{{ site_info.stdout | regex_findall('(?im)^SiteDescription=(.+)$') | first | trim }}"
-        site_extended_code: "{{ site_info.stdout | regex_findall('(?im)^SiteCodeEx=(.+)$') | first | trim }}"
 
     - name: Determine registration profile
       ansible.builtin.set_fact:
-        collection_name: "{{ site_extended_code }} - {{ site_description }}"
         location_name: "{{ 'NPE' if site_code == 'HP0' or site_code.startswith('X') else satellite_location }}"
+
+    - name: Determine automatic activation key and collection
+      vars:
+        site_description: "{{ site_info.stdout | regex_findall('(?im)^SiteDescription=(.+)$') | first | trim }}"
+      ansible.builtin.set_fact:
+        collection_name: >-
+          {{ mooncrater_host_collection | default('') or
+             ((site_info.stdout | regex_findall('(?im)^SiteCodeEx=(.+)$') | first | trim) ~ ' - ' ~ site_description) }}
         activation_key: >-
           {%- if site_description.startswith('TF COD') -%}rh{{ ansible_distribution_major_version }}npe-tf-cod
           {%- elif site_description.startswith('TF COLLMASK') -%}rh{{ ansible_distribution_major_version }}npe-tf-mask
@@ -36,6 +64,7 @@
           {%- elif site_code == 'HP0' -%}{{ hp0_activation_key }}
           {%- else -%}rh{{ ansible_distribution_major_version }}prod
           {%- endif -%}
+      when: not (mooncrater_activation_key | default(''))
 
     - name: Create or find the host collection
       theforeman.foreman.host_collection:
@@ -48,6 +77,7 @@
         validate_certs: true
       delegate_to: localhost
       no_log: true
+      when: not (mooncrater_activation_key | default(''))
 
     - name: Generate the registration command
       theforeman.foreman.registration_command:
@@ -56,7 +86,7 @@
         password: "{{ satellite_password }}"
         organization: "{{ satellite_organization }}"
         location: "{{ location_name }}"
-        activation_keys: "{{ activation_key }}"
+        activation_keys: "{{ mooncrater_activation_key | default('') or activation_key }}"
         smart_proxy: "{{ capsule[location_name] }}"
         validate_certs: true
         insecure: true
@@ -85,9 +115,28 @@
 
     - name: Execute the Satellite registration command
       ansible.builtin.shell:
-        cmd: "{{ registration.entity.registration_commands[0].registration_command }}"
+        cmd: |
+          set -o pipefail
+          {{ registration.entity.registration_commands[0].registration_command }}
         executable: /bin/bash
       no_log: true
+      register: registration_bootstrap
+      failed_when: false
+
+    - name: Report registration bootstrap failure
+      vars:
+        bootstrap_stderr: "{{ registration_bootstrap.stderr | default('') }}"
+        bootstrap_category: >-
+          {%- if bootstrap_stderr | regex_search('(?m)^curl: [(](5|6)[)]') -%}dns
+          {%- elif bootstrap_stderr | regex_search('(?m)^curl: [(](7|28|52|55|56)[)]') -%}connection
+          {%- elif bootstrap_stderr | regex_search('(?m)^curl: [(](35|51|58|59|60|77)[)]') -%}tls
+          {%- elif bootstrap_stderr | regex_search('(?m)^curl: [(]22[)]') -%}http
+          {%- elif bootstrap_stderr | regex_search('(?im)syntax error|unexpected token') -%}shell
+          {%- else -%}unknown
+          {%- endif -%}
+      ansible.builtin.fail:
+        msg: "MoonCrater bootstrap {{ bootstrap_category }} rc={{ registration_bootstrap.rc | default(1) | int }}"
+      when: (registration_bootstrap.rc | default(1) | int) != 0
 
     - name: Find the registered host in the expected organization
       theforeman.foreman.host_info:
@@ -116,6 +165,7 @@
       delegate_to: localhost
       no_log: true
       register: collection_lookup
+      when: not (mooncrater_activation_key | default(''))
 
     - name: Verify unambiguous registration and collection IDs
       ansible.builtin.assert:
@@ -123,6 +173,7 @@
           - registered_host.host.id is defined
           - collection_lookup.resources | length == 1
       no_log: true
+      when: not (mooncrater_activation_key | default(''))
 
     - name: Add the host without changing existing collection members
       ansible.builtin.uri:
@@ -138,3 +189,4 @@
         status_code: [200, 204]
       delegate_to: localhost
       no_log: true
+      when: not (mooncrater_activation_key | default(''))

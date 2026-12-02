@@ -118,6 +118,7 @@ foreach ($satellite_hosts as $host) {
 <body>
 
 <div class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
 
     <!-- HEADER -->
     <div class="header-panel">

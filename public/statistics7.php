@@ -116,6 +116,7 @@ ksort($minor_distribution);
 <body>
 
 <div class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
 
     <div class="header-panel">
         <div>

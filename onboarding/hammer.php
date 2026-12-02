@@ -89,8 +89,10 @@ function parseOnboardingHammerHosts(string $output): array
         if (!is_string($name) || trim($name) === '') throw new RuntimeException('Missing Hammer hostname.');
         $checkin = $row['Last Checkin'] ?? $row['Last Check-in'] ?? '';
         $os = $row['Operating System'] ?? null;
+        $id = filter_var($row['Id'] ?? $row['ID'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $records[] = [
             'name' => rtrim(strtolower(trim($name)), '.'),
+            'id' => $id === false ? null : $id,
             'status' => 'active',
             'last_checkin' => is_string($checkin) ? $checkin : '',
             'os' => is_array($os) ? ($os['Name'] ?? null) : $os,

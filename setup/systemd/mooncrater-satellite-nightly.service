@@ -1,0 +1,14 @@
+[Unit]
+Description=Generate and import the nightly Satellite inventory
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/php /opt/mooncrater/bin/process-satellite-nightly.php
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+TimeoutStartSec=35min

@@ -42,7 +42,7 @@ function onboardingResolveFqdn(string $hostname, callable $lookup): array
         foreach ($lookup($ip) as $record) {
             $name = $record['name'];
             $reverseNames[$name] = true;
-            if (!str_contains($name, '.') || str_ends_with($name, '.local')) continue;
+            if (!str_contains($name, '.')) continue;
             foreach ($lookup($name) as $verified) {
                 if (inet_pton($verified['ip']) === inet_pton($ip)) $confirmed[$name] = true;
             }
@@ -60,6 +60,7 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
     if (!$hostnames) return [];
 
     $live = onboardingHammerInventory($hostnames);
+    $memberships = $live === null ? null : onboardingHostCollectionMemberships($pdo);
     if ($live === null) {
     $marks = implode(',', array_fill(0, count($hostnames), '?'));
     $statement = $pdo->prepare("
@@ -83,7 +84,11 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
     $result = [];
     $seen = [];
     $seenFqdns = [];
-    $dnsDeadline = microtime(true) + 5;
+    $dnsDeadline = microtime(true) + 15;
+    $dnsLookups = [];
+    $lookup = static function (string $query) use ($dnsDeadline, &$dnsLookups): array {
+        return $dnsLookups[$query] ??= onboardingGetentHosts($query, $dnsDeadline);
+    };
     foreach ($hostnames as $hostname) {
         $matches = str_contains($hostname, '.') ? ($byName[$hostname] ?? []) : ($byShortName[$hostname] ?? []);
         $record = count($matches) === 1 ? reset($matches) : null;
@@ -102,7 +107,7 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
             if (str_contains($candidate, '.') && !str_ends_with($candidate, '.local')) {
                 $fqdn = $candidate;
             } elseif (microtime(true) < $dnsDeadline) {
-                $dns = onboardingResolveFqdn($candidate, static fn (string $query): array => onboardingGetentHosts($query, $dnsDeadline));
+                $dns = onboardingResolveFqdn($candidate, $lookup);
                 $fqdn = $dns['fqdn'];
             }
         }
@@ -120,6 +125,7 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
             'status' => $status,
             'matches' => array_keys($matches),
             'last_checkin' => $record['last_checkin'] ?? '',
+            'host_collections' => $memberships !== null && isset($record['id']) ? ($memberships[$record['id']] ?? []) : null,
             'source' => $live === null ? 'local' : 'hammer',
             'fqdn' => $fqdn,
             'dns' => $dns,
@@ -136,6 +142,9 @@ $targetCredentialsAllowed = is_file('/etc/mooncrater/onboarding-allow-http')
 $review = [];
 $needsReregistration = false;
 $previewToken = '';
+$hostCollectionInput = '';
+$activationKeyInput = '';
+$activationKeys = onboardingRegistrationEnabled() && $targetCredentialsAllowed ? onboardingActivationKeyCatalog($pdo) : [];
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?? '', ['review', 'confirm'], true)) {
     require_csrf();
     $draft = $_SESSION['satellite_onboarding_preview'] ?? null;
@@ -166,32 +175,53 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?
         }
         if ($review && ($_POST['action'] ?? '') === 'confirm') {
             $realRegistration = ($_POST['mode'] ?? '') === 'registration';
+            $submittedKey = $_POST['activation_key'] ?? '';
+            $activationKeyInput = is_string($submittedKey) && isset($activationKeys[$submittedKey]) ? $submittedKey : '';
+            $activationKey = $activationKeys[$activationKeyInput] ?? null;
+            $submittedCollection = $_POST['host_collection'] ?? '';
+            if ($realRegistration && is_string($submittedCollection) && strlen($submittedCollection) <= 512) {
+                $hostCollectionInput = $submittedCollection;
+            }
+            $hostCollection = onboardingNormalizeHostCollection($submittedCollection);
             $sealedCredentials = $realRegistration && $targetCredentialsAllowed ? onboardingSealSshCredentials(
                 $_POST['target_ssh_user'] ?? null, $_POST['target_ssh_password'] ?? null
             ) : null;
             if ($needsReregistration && ($_POST['confirm_registered'] ?? '') !== 'yes') {
                 $failure = 'Confirm that the selection includes already registered hosts.';
-            } elseif ($realRegistration && (!onboardingRegistrationEnabled()
-                || ($_POST['confirm_registration'] ?? '') !== 'yes'
-                || count($review) > ONBOARDING_REGISTRATION_MAX_HOSTS
-                || array_filter($review, static fn ($host) => $host['source'] !== 'hammer' || !$host['fqdn']))) {
-                $failure = 'Real registration requires approval, a confirmed FQDN for each target, and live Hammer verification.';
+            } elseif ($realRegistration && count($review) > ONBOARDING_REGISTRATION_MAX_HOSTS) {
+                $failure = 'Select at most ' . ONBOARDING_REGISTRATION_MAX_HOSTS . ' hosts per registration request.';
+            } elseif ($realRegistration && (!onboardingRegistrationEnabled() || ($_POST['confirm_registration'] ?? '') !== 'yes')) {
+                $failure = 'Real registration requires explicit approval and an enabled registration worker.';
+            } elseif ($realRegistration && array_filter($review, static fn ($host) => $host['source'] !== 'hammer')) {
+                $failure = 'Live Hammer verification is required. Validate the inventory again when Satellite is available.';
+            } elseif ($realRegistration && array_filter($review, static fn ($host) => !$host['fqdn'])) {
+                $failure = 'At least one selected host has no confirmed FQDN. Check the FQDN column or select only hosts with a confirmed name.';
             } elseif ($realRegistration && !$targetCredentialsAllowed) {
                 $failure = 'Target SSH credentials require HTTPS.';
+            } elseif ($realRegistration && $submittedKey !== '' && $activationKey === null) {
+                $failure = 'The selected activation key is unavailable or has changed. Select it again.';
+            } elseif ($realRegistration && $activationKey !== null && $hostCollection !== '') {
+                $failure = 'A selected activation key uses its Satellite Host Collections. Clear the custom Host Collection to continue.';
+            } elseif ($realRegistration && $hostCollection === null) {
+                $failure = 'Enter a Host Collection name of up to 128 characters using letters, numbers, spaces, dots, underscores or hyphens.';
             } elseif ($realRegistration && $sealedCredentials === null) {
                 $failure = 'Enter valid target SSH credentials and check the worker encryption configuration.';
             } else {
                 try {
-                    $statement = $pdo->prepare('INSERT INTO onboarding_simulations (created_by, targets, mode, ssh_credentials) VALUES (?, CAST(? AS jsonb), ?, ?) RETURNING id');
-                    $statement->execute([(string) $_SESSION['username'], json_encode($review, JSON_THROW_ON_ERROR), $realRegistration ? 'registration' : 'simulation', $sealedCredentials]);
-                    $jobId = (int) $statement->fetchColumn();
+                    $targets = $review;
+                    if ($realRegistration && $activationKey !== null) {
+                        $targets = array_map(static fn (array $host): array => $host + ['activation_key' => $activationKey], $review);
+                    } elseif ($realRegistration && $hostCollection !== '') {
+                        $targets = array_map(static fn (array $host): array => $host + ['host_collection' => $hostCollection], $review);
+                    }
+                    $jobId = onboardingQueueJobs($pdo, (string) $_SESSION['username'], $targets, $sealedCredentials);
                     unset($_SESSION['satellite_onboarding_preview']);
                     $quiet = $realRegistration && ($_POST['quiet_registration'] ?? '') === '1';
                     header('Location: onboarding_history.php?job=' . $jobId . ($quiet ? '&quiet=1' : ''), true, 303);
                     exit;
-                } catch (PDOException $e) {
-                    error_log('Onboarding simulation creation failed: ' . $e->getMessage());
-                    $failure = 'Unable to create the simulation. Check that database migrations are current.';
+                } catch (PDOException | JsonException $e) {
+                    error_log('Onboarding queue creation failed: ' . $e->getMessage());
+                    $failure = 'Unable to queue the onboarding job. Check that database migrations are current.';
                 }
             }
         }
@@ -261,11 +291,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?
 }
 $statusLabels = [
     'registered' => 'Host found',
-    'not_found' => 'Host not found in lookup source',
+    'not_found' => 'Host absent from inventory',
     'historical' => 'Historical record · registration unverified',
     'ambiguous' => 'Multiple matches · enter a FQDN',
     'duplicate' => 'Duplicate of another target',
 ];
+$statusLabel = static fn (array $host): string => $host['status'] === 'not_found' && $host['source'] === 'hammer'
+    ? 'Not yet registered'
+    : $statusLabels[$host['status']];
 ?>
 <!doctype html>
 <html lang="en">
@@ -310,6 +343,7 @@ $statusLabels = [
         <section class="card">
             <h2>2. Precheck Results</h2>
             <p>Check each host’s status, select individual hosts or use <strong>Select all</strong>, then click <strong>Review Selected Hosts</strong>.</p>
+            <p><strong>Not yet registered</strong> means Hammer found no matching Satellite host. You can proceed with registration when an FQDN is available.</p>
             <?php foreach (['errors', 'warnings'] as $severity): ?>
                 <?php if ($preview[$severity]): ?>
                     <ul class="<?= $severity === 'errors' ? 'error' : '' ?>">
@@ -330,7 +364,7 @@ $statusLabels = [
                 <label><input type="checkbox" id="select-all-targets" disabled> Select all</label>
                 <div class="table-wrapper">
                 <table class="table precheck-table">
-                    <thead><tr><th scope="col">Select</th><th scope="col">Hostname</th><th scope="col">FQDN</th><th scope="col">Inventory Match</th><th scope="col">Last Check-in</th><th scope="col">Status</th><th scope="col" class="precheck-indicator">Indicator</th></tr></thead>
+                    <thead><tr><th scope="col">Select</th><th scope="col">Hostname</th><th scope="col">FQDN</th><th scope="col">Inventory Match</th><th scope="col">Host Collection</th><th scope="col">Last Check-in</th><th scope="col">Status</th><th scope="col" class="precheck-indicator">Indicator</th></tr></thead>
                     <tbody>
                     <?php foreach ($preview['hosts'] as $host): ?>
                         <tr>
@@ -340,14 +374,26 @@ $statusLabels = [
                             <td><?= htmlspecialchars($host['hostname']) ?></td>
                             <td>
                                 <?= htmlspecialchars($host['fqdn'] ?? '—') ?>
+                                <?php if (!$host['fqdn'] && !in_array($host['status'], ['ambiguous', 'duplicate'], true)): ?>
+                                    <div class="muted">Registration blocked for this host. Enter its canonical hostname or check DNS.</div>
+                                <?php endif; ?>
                                 <?php if (!empty($host['dns']['forward']) && $host['dns']['forward'] !== $host['dns']['reverse']): ?>
                                     <div class="muted">Forward: <?= htmlspecialchars(implode(', ', $host['dns']['forward'])) ?></div>
                                     <div class="muted">Reverse: <?= htmlspecialchars(implode(', ', $host['dns']['reverse']) ?: '—') ?></div>
                                 <?php endif; ?>
                             </td>
                             <td><?= htmlspecialchars(implode(', ', $host['matches']) ?: '—') ?></td>
+                            <td>
+                                <?php $collections = $host['host_collections'] ?? null; ?>
+                                <?= htmlspecialchars(match (true) {
+                                    count($host['matches']) !== 1 => '—',
+                                    $collections === null => 'Unavailable',
+                                    $collections === [] => 'None',
+                                    default => implode(', ', $collections),
+                                }) ?>
+                            </td>
                             <td><?= htmlspecialchars($host['last_checkin'] ?: '—') ?></td>
-                            <td><?= htmlspecialchars($statusLabels[$host['status']]) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</td>
+                            <td><?= htmlspecialchars($statusLabel($host)) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</td>
                             <td class="precheck-indicator" aria-hidden="true">
                                 <?php if ($host['status'] === 'registered'): ?>
                                     <span class="precheck-found">&#9888;&#65038;</span>
@@ -372,9 +418,13 @@ $statusLabels = [
             <h2>3. Review Selection</h2>
             <p>Verify the selected hosts. Click <strong>Start Simulation</strong> for a simulated run, or enter the target SSH credentials, confirm the operation, and click <strong>Start Satellite Registration</strong> when available.</p>
             <p><?= count($review) ?> selected host(s).</p>
+            <p>Registration accepts up to <?= ONBOARDING_REGISTRATION_MAX_HOSTS ?> hosts and runs them in consecutive batches of up to <?= ONBOARDING_REGISTRATION_BATCH_SIZE ?>.</p>
+            <?php if (count($review) > ONBOARDING_REGISTRATION_BATCH_SIZE && count($review) <= ONBOARDING_REGISTRATION_MAX_HOSTS): ?>
+                <p>This selection will run as <?= (int) ceil(count($review) / ONBOARDING_REGISTRATION_BATCH_SIZE) ?> registration batches.</p>
+            <?php endif; ?>
             <ul>
                 <?php foreach ($review as $host): ?>
-                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?> · <?= htmlspecialchars($statusLabels[$host['status']]) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
+                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?> · <?= htmlspecialchars($statusLabel($host)) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
                 <?php endforeach; ?>
             </ul>
                 <form method="post">
@@ -400,6 +450,40 @@ $statusLabels = [
                         <p>These credentials apply to all selected hosts.</p>
                     </fieldset>
                     <?php if ($registrationEnabled && $targetCredentialsAllowed): ?>
+                        <?php $savedHostCollections = onboardingCustomHostCollections($pdo); ?>
+                        <fieldset>
+                            <legend>Satellite Activation Key</legend>
+                            <?php if ($activationKeys): ?>
+                                <label for="activation-key-search">Filter activation keys</label>
+                                <input id="activation-key-search" type="search" autocomplete="off">
+                            <?php endif; ?>
+                            <label for="activation-key">Activation Key</label>
+                            <select id="activation-key" name="activation_key" aria-describedby="activation-key-help">
+                                <option value="">Automatic (shado)</option>
+                                <?php foreach ($activationKeys as $fingerprint => $key): ?>
+                                    <?php
+                                    $views = array_map(static fn ($view) => ($view[0][1] ?? '—') . ' / ' . ($view[1][1] ?? '—'), $key['views']);
+                                    $collections = implode(', ', array_column($key['collections'], 1));
+                                    ?>
+                                    <option value="<?= htmlspecialchars($fingerprint) ?>" <?= $fingerprint === $activationKeyInput ? 'selected' : '' ?>><?= htmlspecialchars($key['name'] . ' · ' . implode(', ', $views) . ($collections === '' ? '' : ' · ' . $collections)) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                            <p id="activation-key-help"><?= $activationKeys
+                                ? 'Each key shows its Content View, Lifecycle Environment and any assigned Host Collections. Selecting a key applies it to every selected host.'
+                                : 'The activation key catalog is unavailable. Reload the review after the worker refreshes it.' ?></p>
+                        </fieldset>
+                        <fieldset>
+                            <legend>Satellite Host Collection</legend>
+                            <label for="host-collection">Custom Host Collection name (optional)</label>
+                            <input id="host-collection" name="host_collection" maxlength="128" autocomplete="off" list="saved-host-collections"
+                                value="<?= htmlspecialchars($hostCollectionInput, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" aria-describedby="host-collection-help">
+                            <datalist id="saved-host-collections">
+                                <?php foreach ($savedHostCollections as $savedCollection): ?>
+                                    <option value="<?= htmlspecialchars($savedCollection, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"></option>
+                                <?php endforeach; ?>
+                            </datalist>
+                            <p id="host-collection-help">With an automatic activation key, choose a saved collection, type a new one, or leave this blank to derive it from shado. With a selected activation key, Satellite uses the collections assigned to that key.</p>
+                        </fieldset>
                         <p><label><input type="checkbox" name="confirm_registration" value="yes"> I authorize deleting the existing files in /etc/yum.repos.d/, forcing Satellite registration, and assigning these targets to their Host Collection.</label></p>
                         <p><label><input type="checkbox" name="quiet_registration" value="1" <?= ($_POST['quiet_registration'] ?? '') === '1' ? 'checked' : '' ?>> Quiet mode (hide registration console)</label></p>
                         <button type="submit" name="mode" value="registration">Start Satellite Registration</button>
@@ -410,6 +494,24 @@ $statusLabels = [
     <?php endif; ?>
 </main>
 <script>
+    const activationKey = document.getElementById('activation-key');
+    const hostCollection = document.getElementById('host-collection');
+    if (activationKey && hostCollection) {
+        const syncCollection = () => { hostCollection.disabled = activationKey.value !== ''; };
+        activationKey.addEventListener('change', syncCollection);
+        syncCollection();
+    }
+    const activationKeySearch = document.getElementById('activation-key-search');
+    if (activationKeySearch && activationKey) {
+        const filterActivationKeys = () => {
+            const query = activationKeySearch.value.trim().toLowerCase();
+            for (const option of activationKey.options) {
+                option.hidden = Boolean(option.value) && !option.selected && !option.text.toLowerCase().includes(query);
+            }
+        };
+        activationKeySearch.addEventListener('input', filterActivationKeys);
+        activationKey.addEventListener('change', filterActivationKeys);
+    }
     const selectAll = document.getElementById('select-all-targets');
     if (selectAll) {
         const targets = Array.from(document.querySelectorAll('.onboarding-target:not(:disabled)'));

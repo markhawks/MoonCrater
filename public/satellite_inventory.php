@@ -73,14 +73,11 @@ $diffCanSync = array_filter($diffVisible['satellite'] ?? [], 'satellite_diff_can
 $diffFormatDate = static fn (string $value): string => (new DateTimeImmutable($value))->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('Y-m-d H:i:s T');
 
 if ($is_admin) {
+    $nightlySchedule = satellite_nightly_schedule();
+    $nightlyValue = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'satellite_nightly_inventory'")->fetchColumn();
+    $nightly = is_string($nightlyValue) ? json_decode($nightlyValue, true) : null;
     try {
-        $now = new DateTimeImmutable();
-        foreach (explode("\n", satellite_export_ssh('mooncrater-export-list', 1024 * 1024)) as $name) {
-            if (!satellite_export_valid_name($name)) continue;
-            $date = satellite_snapshot_datetime_from_filename($name);
-            if ($date !== null && $date <= $now) $exports[$name] = $date;
-        }
-        arsort($exports);
+        $exports = satellite_export_list();
         foreach ($pdo->query('SELECT source_filename, CASE WHEN is_current THEN 1 ELSE 0 END AS current FROM satellite_import_runs') as $run) {
             $imported[$run['source_filename']] = (int) $run['current'] === 1 ? 'Current' : 'Historical';
         }
@@ -91,13 +88,8 @@ if ($is_admin) {
             if (isset($imported[$name])) {
                 $_SESSION['satellite_export_message'] = 'This inventory has already been imported.';
             } else {
-                $csv = satellite_export_ssh('mooncrater-export-read ' . $name, 10 * 1024 * 1024);
-                $file = tmpfile();
-                if ($file === false) throw new RuntimeException('Cannot stage the Satellite CSV.');
+                $file = satellite_export_stage($name);
                 try {
-                    if ($csv === '' || fwrite($file, $csv) !== strlen($csv) || !fflush($file)) {
-                        throw new RuntimeException('Incomplete Satellite CSV.');
-                    }
                     $path = stream_get_meta_data($file)['uri'];
                     $snapshot = satellite_snapshot_read_csv($path, $exports[$name]);
                     if ($snapshot['host_count'] === 0) throw new RuntimeException('Satellite CSV contains no valid hosts.');
@@ -149,6 +141,34 @@ if ($is_admin) {
         <nav><a href="<?= htmlspecialchars('index.php' . $filterQuery) ?>" class="btn-header">← Back to Dashboard</a></nav>
     </header>
     <?php if ($is_admin): ?>
+    <section class="card">
+        <h2>Nightly Satellite Inventory</h2>
+        <?php if ($nightlySchedule !== null): ?>
+            <dl>
+                <dt>Timer status</dt>
+                <dd><?= htmlspecialchars($nightlySchedule['state']) ?></dd>
+                <dt>Schedule</dt>
+                <dd><?= htmlspecialchars(implode(', ', $nightlySchedule['schedule']) ?: '—') ?></dd>
+                <dt>Next run</dt>
+                <dd><?= htmlspecialchars($nightlySchedule['next'] ?? '—') ?></dd>
+            </dl>
+        <?php else: ?>
+            <p>Timer settings are unavailable.</p>
+        <?php endif; ?>
+        <?php if ($nightly): ?>
+            <p>Last attempt <time><?= htmlspecialchars($diffFormatDate($nightly['started_at'])) ?></time>
+                <?php if (!empty($nightly['finished_at'])): ?>
+                    · Finished <time><?= htmlspecialchars($diffFormatDate($nightly['finished_at'])) ?></time>
+                <?php endif; ?>
+            </p>
+            <p><strong><?= htmlspecialchars($nightly['message']) ?></strong>
+                <?php if (!empty($nightly['file'])): ?> · <?= htmlspecialchars($nightly['file']) ?><?php endif; ?>
+                <?php if (isset($nightly['imported'])): ?> · <?= (int) $nightly['imported'] ?> hosts imported<?php endif; ?>
+            </p>
+        <?php else: ?>
+            <p>No automatic runs have been recorded.</p>
+        <?php endif; ?>
+    </section>
     <section class="card">
         <h2>Satellite Inventory CSVs</h2>
         <div style="display:flex;gap:12px;flex-wrap:wrap;">

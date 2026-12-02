@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the nightly Satellite inventory at 02:00
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -4,10 +4,24 @@ $current_user = require_login($pdo);
 $is_admin = (($current_user["role"] ?? "user") === "admin");
 require_once __DIR__ . '/../app/Domain/inventory.php';
 require_once APP_ROOT . '/app/Domain/inventory_csv.php';
+require_once APP_ROOT . '/onboarding/registration.php';
 
 
 // Forziamo la timezone corretta
 date_default_timezone_set('Europe/Rome');
+
+$satelliteSnapshot = onboardingHostCollectionSnapshot($pdo);
+$satelliteHostCount = $satelliteSnapshot['satellite_host_count'] ?? null;
+$localHostCount = $pdo->query("SELECT count(*) AS hosts, statement_timestamp() AS counted_at
+    FROM inventory_satellite WHERE status IN ('active', 'unhealthy')")->fetch(PDO::FETCH_ASSOC);
+$inventoryCounters = [
+    ['Satellite Active', $satelliteHostCount, 'Hosts registered in Satellite',
+        $satelliteHostCount === null ? null : $satelliteSnapshot['updated_at'],
+        $satelliteHostCount !== null && (!$satelliteSnapshot['fresh'] || !empty($satelliteSnapshot['sync_failed']))],
+    ['MoonCrater Active', (int) $localHostCount['hosts'], 'Hosts in the MoonCrater inventory',
+        (new DateTimeImmutable($localHostCount['counted_at']))->setTimezone(new DateTimeZone(date_default_timezone_get()))->format('Y-m-d H:i:s T'),
+        false],
+];
 
 $last_external_import = "Never / No Data";
 
@@ -147,7 +161,6 @@ $matched_sat_keys = [];
 
 // Inizializziamo i contatori a zero
 $active_external_count = 0;
-$active_satellite_count = 0;
 $anomalyHosts = array_fill_keys(['unhealthy', 'ip', 'content_view', 'kernel', 'fqdn'], []);
 $requestedAnomaly = $_GET['satellite_anomaly'] ?? '';
 $satelliteAnomaly = is_string($requestedAnomaly) && isset($anomalyHosts[$requestedAnomaly]) ? $requestedAnomaly : '';
@@ -203,7 +216,6 @@ foreach ($external_rows as $row) {
 
 // --- 3. CALCOLO SATELLITE ONLY E TOTALE SATELLITE ATTIVO ---
 $satellite_only_count = 0;
-$active_satellite_count = 0;
 
 foreach ($sat_lookup as $key => $sat_data) {
     $s_status    = $sat_data['status'] ?? 'active';
@@ -215,7 +227,6 @@ foreach ($sat_lookup as $key => $sat_data) {
 
     // Solo gli host attivi e non esclusi entrano nei conteggi
     if ($s_status === 'active' && !$s_excluded) {
-        $active_satellite_count++;
         if (in_array(strtoupper(trim($sat_data['ip'] ?? '')), ['', 'N/A', 'N/D', 'NULL'], true)) {
             $anomalyHosts['ip'][$key] = true;
         }
@@ -634,22 +645,22 @@ if (file_exists('import_satellite.php')) {
         <!-- Satellite Active -->
         <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-top: 3px solid rgba(52,152,219,0.5); border-radius: 6px; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px;">
             <div style="display:flex;align-items:stretch;flex-wrap:wrap;gap:8px 20px;">
-            <div class="satellite-metric-tile">
-            <div style="font-size: 11px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 0.5px; font-weight: bold;">Satellite Active</div>
-            <div style="display: flex; align-items: baseline; gap: 8px; line-height: 1;">
-                <div style="font-size: 32px; font-weight: 700; color: #3498db;"><?= $active_satellite_count ?></div>
-                <?php if (!empty($infra_stats)): ?>
-                <div style="font-size: 13px; font-weight: 700; color: #9b59b6;" title="Satellite + Capsule infrastructure servers">
-                    +<?= count($infra_stats) ?>
-                </div>
-                <?php endif; ?>
-            </div>
-            <div style="font-size: 11px; color: #566573;">Active hosts on Satellite</div>
-            <?php if (!empty($infra_stats)): ?>
-            <div style="font-size: 10px; color: #9b59b6; margin-top: 2px;">
-                +<?= count($infra_stats) ?> Active Satellite/Capsule server<?= count($infra_stats) > 1 ? 's' : '' ?>
-            </div>
-            <?php endif; ?>
+            <div class="satellite-count-pair">
+                <?php foreach ($inventoryCounters as [$label, $count, $description, $countedAt, $stale]): ?>
+                    <div class="satellite-metric-tile">
+                        <div style="font-size:11px;color:#7f8c8d;text-transform:uppercase;letter-spacing:.5px;font-weight:bold;"><?= $label ?></div>
+                        <div style="font-size:32px;font-weight:700;line-height:1;color:#3498db;"><?= $count ?? '—' ?></div>
+                        <div style="font-size:11px;color:#abb2b9;"><?= $description ?></div>
+                        <div style="font-size:11px;color:#abb2b9;">
+                            <?php if ($countedAt !== null): ?>
+                                Last count <time><?= htmlspecialchars($countedAt) ?></time>
+                                <?php if ($stale): ?><span style="color:#f39c12;"> · Last available</span><?php endif; ?>
+                            <?php else: ?>
+                                Satellite count unavailable
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
             </div>
             <div aria-label="Satellite OS Distribution" title="Includes hosts with an unhealthy check-in"
                  style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -898,6 +909,7 @@ if (file_exists('import_satellite.php')) {
             ] : []),
             ['url' => 'kernel_stats.php', 'label' => 'Kernel Stats', 'icon' => '⚙️', 'separator' => true],
             ['url' => 'migration_trends.php', 'label' => 'Migration Trends', 'icon' => '&#8644;'],
+            ['url' => 'satellite_host_collections.php', 'label' => 'Satellite Host Collections', 'icon' => '&#9776;'],
         ];
         foreach ($stat_links as $lnk): ?>
             <?php if (!empty($lnk['separator'])): ?>

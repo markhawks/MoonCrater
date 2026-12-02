@@ -4,6 +4,21 @@ All notable changes to MoonCrater are documented here. Dates use the ISO `YYYY-M
 
 ## [Unreleased]
 
+- Show the nightly Satellite inventory schedule, timer status and next run in Inventory Management.
+- Schedule a nightly Satellite inventory export and import, with results visible in Inventory Management.
+- Show separate Satellite and MoonCrater inventory counts with the timestamp of each count.
+- Remember manually entered Host Collection names and suggest them in onboarding review.
+- Install missing Subscription Manager with SIX osupdate before onboarding cleans repository files.
+- Stop registration before repository cleanup when the target has no usable Subscription Manager configuration file.
+- Show sanitized Satellite bootstrap diagnostics for failed registrations.
+- Queue up to 100 hosts in one registration request and run them in linked batches of up to 20.
+- Link the MoonCrater logo and product name to the dashboard across portal pages.
+- Accept internal .local hostnames in onboarding when forward and reverse resolution agree.
+- Report SSH reachability failures separately from Satellite verification during onboarding.
+- Added Satellite Host Collections in Statistics & Views, with configurable monitoring, member details, check-in summaries and filtered CSV export.
+- Show current Satellite Host Collection memberships for matched hosts in the onboarding precheck.
+- Added activation key selection from the configured Satellite organization, with Content View, lifecycle and Host Collection details. Selected keys use their assigned collections and are verified before registration.
+- Added an optional custom Satellite Host Collection for onboarding. Reuse an existing collection by name or create it during registration.
 - Added a Server Cleaning table for dashboard Unhealthy hosts, with live Last Check-in verification before removal.
 - Added Live Satellite Diff directly in Satellite Inventory Management, with exact hostname comparison, possible alias detection, and selective synchronization to MoonCrater.
 

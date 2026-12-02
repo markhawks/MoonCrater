@@ -182,6 +182,7 @@ $migration_pct = $total_zabbix > 0
 <div id="toast"></div>
 
 <div class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
 
     <!-- HEADER -->
     <div class="header-panel">

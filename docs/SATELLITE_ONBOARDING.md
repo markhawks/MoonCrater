@@ -64,10 +64,39 @@ sudo systemctl enable --now mooncrater-onboarding-local.timer
 ## Real registration from the portal
 
 Real registration is opt-in. The portal requires a live Hammer precheck, a
-resolved FQDN, and explicit operator approval. Jobs handle up to 20 hosts,
-one at a time. The worker rechecks registration before calling Ansible.
+resolved FQDN, and explicit operator approval. A registration request can contain
+up to 100 hosts. MoonCrater queues consecutive jobs of up to 20 hosts, runs the
+hosts one at a time, and shows all linked batches in Onboarding History.
+The worker rechecks registration before calling Ansible.
 It verifies the result with Hammer and updates that host's inventory row.
 The full import remains responsible for reconciling the entire inventory.
+
+In **Review Selection**, enter the exact **Custom Host Collection name** to
+assign all selected hosts to that collection in the configured organization.
+The worker reuses an existing collection or creates it if needed. Leave the
+field blank to derive each host's collection from `shado`. The worker still
+uses `shado` for the default registration location and activation key rules.
+The job details show the chosen collection.
+
+The registration worker refreshes the activation key catalog while idle.
+In **Review Selection**, select an activation key to apply it to the whole job.
+The selector shows its Content Views, Lifecycle Environments and assigned Host
+Collections. Satellite applies the key's collections during registration and
+MoonCrater skips its own collection creation and assignment in this mode.
+The worker checks the selected key and its assignments again before starting
+each host. Automatic activation keys keep the existing collection workflow.
+
+The precheck shows the Host Collections of each unambiguously matched Satellite
+host. The worker refreshes membership data from Satellite while idle. The
+precheck reports membership as unavailable when a recent snapshot or the
+host's Satellite ID is missing.
+
+Open **Statistics & Views → Satellite Host Collections** to monitor collections.
+Administrators can choose monitored collections from the Satellite catalog. The
+page shows empty collections, check-in counts, member details and filtered CSV
+exports. Memberships and check-ins come from Satellite. Exact hostname matches
+in the local inventory fill missing OS, IP, kernel, location and Content View
+data. The registration worker must be enabled to refresh the snapshot.
 
 Before enabling the worker on a standard installation:
 
@@ -145,7 +174,9 @@ chmod 0644 onboarding-credentials.pub.pem'
 
 SSH credentials are sealed in the queue and removed from the job row when the
 worker claims it. The worker accepts credentials only for jobs queued within
-15 minutes and passes them through a mode-0600 temporary file on the service's
+15 minutes for the first batch. A following batch can claim its credentials
+within 15 minutes of the preceding authorized batch finishing. The worker
+passes credentials through a mode-0600 temporary file on the service's
 private memory filesystem. The password does not appear in the command-line
 arguments. Backups taken
 while a job is queued may contain encrypted credentials.

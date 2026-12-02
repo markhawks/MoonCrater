@@ -101,6 +101,7 @@ $error = $errorMessages[(string)($_GET['error'] ?? '')] ?? '';
     </style>
 </head>
 <body><main class="container">
+    <?php require APP_ROOT . '/app/View/dashboard_brand_link.php'; ?>
     <div class="header-panel"><div><h1 style="margin:0;font-size:1.8em;color:#fff">RHEL Migration Trends</h1><p style="margin:5px 0 0;color:#7f8c8d;font-size:.95em">Satellite inventory changes over time</p></div><div><a class="btn-back" href="index.php">⬅️ Back to Dashboard</a></div></div>
 
     <?php if (isset($_GET['history_success'])): ?><div class="notice ok"><?= (int) $_GET['history_success'] ?> snapshots imported; <?= (int) ($_GET['history_replaced'] ?? 0) ?> replaced; <?= (int) ($_GET['history_failed'] ?? 0) ?> failed; <?= (int) ($_GET['history_ignored'] ?? 0) ?> non-Satellite files ignored.</div><?php endif; ?>

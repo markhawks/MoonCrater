@@ -71,12 +71,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <div class="login-brand">
 
         <!-- MoonCrater product logo -->
-        <img src="assets/img/mooncrater-icon-v2.png"
-             alt="MoonCrater"
-             class="brand-product-logo">
-
-        <!-- Nome prodotto -->
-        <div class="brand-product-name"><?= htmlspecialchars($appName, ENT_QUOTES, 'UTF-8') ?></div>
+        <a href="index.php" style="display:block; text-decoration:none;">
+            <img src="assets/img/mooncrater-icon-v2.png" alt="" class="brand-product-logo">
+            <div class="brand-product-name"><?= htmlspecialchars($appName, ENT_QUOTES, 'UTF-8') ?></div>
+        </a>
         <div class="brand-product-version">Version <?= htmlspecialchars($appVersion) ?></div>
         <div class="brand-subtitle"><?= htmlspecialchars($appSubtitle, ENT_QUOTES, 'UTF-8') ?></div>
 

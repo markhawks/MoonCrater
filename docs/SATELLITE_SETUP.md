@@ -104,3 +104,19 @@ inventory records and possible aliases require separate review.
 - Check the worker status with `journalctl -u mooncrater-onboarding-registration.service`.
 - Review the CSV list and its import status in **Satellite Inventory Management**.
 - Check exporter progress on Satellite with `journalctl -u mooncrater-satellite-export-request.service`.
+## Nightly inventory pull
+
+MoonCrater can use the configured Satellite export SSH wrapper to request one
+daily export and import the finalized CSV directly. Install
+`mooncrater-satellite-nightly.service` and `mooncrater-satellite-nightly.timer`
+from `setup/systemd/`. For a source installation, set the service's
+`ExecStart` to the active source tree. Run
+`php bin/process-satellite-nightly.php --check` as the service account to
+verify database access and the SSH wrapper, then reload systemd and enable
+`mooncrater-satellite-nightly.timer`.
+
+The timer runs at 02:00 in the server's timezone. It waits up to 30 minutes for
+the current day's CSV, reuses any export already finalized that day, and
+preserves a newer inventory snapshot. The last run appears in **Satellite
+Inventory Management**, with service details in
+`journalctl -u mooncrater-satellite-nightly.service`.
