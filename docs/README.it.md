@@ -11,7 +11,7 @@
 Portale PHP/PostgreSQL per correlare gli inventari Linux provenienti da External,
 Red Hat Satellite e Zabbix.
 
-Versione applicativa corrente: **1.55**.
+Versione applicativa corrente: **1.56**.
 
 Asset branding:
 
@@ -39,20 +39,24 @@ Vedere `docs/ARCHITECTURE.md` per i confini e le responsabilità delle directory
 - Gestione utenti con ruoli `admin` e `user`.
 - Gestione del logo Customer da Settings, con ripristino dell'icona predefinita.
 - Assegnazione amministrativa degli hostname ai ruoli Satellite e Capsule.
-- **Satellite Server Onboarding** in tre fasi, con precheck Hammer, simulazione, registrazione reale, console per host e modalità Quiet.
-- **Satellite Inventory Management** per generare al massimo un CSV Satellite al giorno, consultare e importare gli export, caricare CSV Satellite ed External e scaricare gli inventari filtrati.
+- **Satellite Server Onboarding** con precheck Hammer e simulazione. Registra fino a 100 host per richiesta, in lotti da 20 e con un massimo di 5 host in parallelo.
+- Scelta dell’activation key con Content View, Lifecycle Environment e Host Collection. Con la chiave automatica puoi scegliere o creare una Host Collection personalizzata.
+- **Onboarding History** mostra il riepilogo, la console per host e la modalità Quiet. Permette di completare un’assegnazione a una Host Collection interrotta.
+- **Satellite Host Collections** mostra le appartenenze delle collection monitorate, lo stato dei check-in e l’export filtrato.
+- **DNS Anomalies** raccoglie i PTR per indirizzo IP ed esporta le anomalie in CSV. Durante il precheck puoi indicare un IP SSH e un FQDN canonico per i casi con DNS incoerente.
+- **Satellite Inventory Management** permette di generare e importare il CSV quotidiano in automatico o su richiesta, di confrontare gli inventari in tempo reale e di sincronizzare gli host selezionati. I contatori Satellite e MoonCrater mostrano l’orario del conteggio.
 - **Satellite Server Cleaning** con verifica su Satellite, aggiornamento dell’inventario operativo e registro delle rimozioni confermate.
 - Configurazione di un Satellite e più Capsule da Settings, riquadro infrastruttura richiudibile e riepilogo delle anomalie in dashboard.
 
 ## Installazione RPM su RHEL 10.3
 
-Per una nuova istanza, procurarsi `mooncrater-1.55-1.el10.noarch.rpm` e il file SHA-256 dalla
-[release MoonCrater 1.55](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) oppure generarli in locale.
+Per una nuova istanza, procurarsi `mooncrater-1.56-1.el10.noarch.rpm` e il file SHA-256 dalla
+[release MoonCrater 1.56](https://github.com/markhawks/MoonCrater/releases/tag/v1.56) oppure generarli in locale.
 Con i repository RHEL abilitati, eseguire:
 
 ```bash
-sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
-sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.56-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.56-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 

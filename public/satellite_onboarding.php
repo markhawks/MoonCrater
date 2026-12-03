@@ -5,6 +5,7 @@ require __DIR__ . '/../app/bootstrap.php';
 require_once APP_ROOT . '/onboarding/hammer.php';
 require_once APP_ROOT . '/onboarding/registration.php';
 require_once APP_ROOT . '/app/Domain/inventory.php';
+require_once APP_ROOT . '/app/Domain/onboarding_dns.php';
 require_admin($pdo);
 $is_admin = true;
 
@@ -38,10 +39,13 @@ function onboardingResolveFqdn(string $hostname, callable $lookup): array
     $forwardNames = array_unique(array_column($forward, 'name'));
     $reverseNames = [];
     $confirmed = [];
+    $addresses = [];
     foreach (array_unique(array_column($forward, 'ip')) as $ip) {
+        $addresses[$ip] = [];
         foreach ($lookup($ip) as $record) {
             $name = $record['name'];
             $reverseNames[$name] = true;
+            $addresses[$ip][$name] = true;
             if (!str_contains($name, '.')) continue;
             foreach ($lookup($name) as $verified) {
                 if (inet_pton($verified['ip']) === inet_pton($ip)) $confirmed[$name] = true;
@@ -52,6 +56,8 @@ function onboardingResolveFqdn(string $hostname, callable $lookup): array
         'fqdn' => count($confirmed) === 1 ? array_key_first($confirmed) : null,
         'forward' => array_values($forwardNames),
         'reverse' => array_keys($reverseNames),
+        'confirmed' => array_keys($confirmed),
+        'addresses' => array_map('array_keys', $addresses),
     ];
 }
 
@@ -82,6 +88,7 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
     }
 
     $result = [];
+    $diagnosticNames = [];
     $seen = [];
     $seenFqdns = [];
     $dnsDeadline = microtime(true) + 15;
@@ -106,8 +113,10 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
             $candidate = $record['name'] ?? $hostname;
             if (str_contains($candidate, '.') && !str_ends_with($candidate, '.local')) {
                 $fqdn = $candidate;
+                if (!filter_var($candidate, FILTER_VALIDATE_IP)) $diagnosticNames[count($result)] = $candidate;
             } elseif (microtime(true) < $dnsDeadline) {
                 $dns = onboardingResolveFqdn($candidate, $lookup);
+                $dns['complete'] = microtime(true) < $dnsDeadline;
                 $fqdn = $dns['fqdn'];
             }
         }
@@ -131,7 +140,47 @@ function matchSatelliteInventory(PDO $pdo, array $hostnames): array
             'dns' => $dns,
         ];
     }
+    foreach ($diagnosticNames as $index => $candidate) {
+        if (microtime(true) >= $dnsDeadline) break;
+        $result[$index]['dns'] = onboardingResolveFqdn($candidate, $lookup) + ['complete' => microtime(true) < $dnsDeadline];
+    }
     return $result;
+}
+
+function onboardingCheckManualTargets(array $hosts, array $addresses, array $names): array
+{
+    $overrides = [];
+    foreach ($hosts as $hostname => $host) {
+        $address = $addresses[$hostname] ?? '';
+        $name = $names[$hostname] ?? '';
+        if (!is_string($address) || !is_string($name)) throw new InvalidArgumentException('Invalid manual SSH target.');
+        $address = trim($address);
+        $name = rtrim(strtolower(trim($name)), '.');
+        if ($address === '' && $name === '') continue;
+        $dns = $host['dns'] ?? null;
+        if ($host['source'] !== 'hammer' || ($host['fqdn'] && (empty($dns['complete']) || onboardingDnsReason($dns) === null))
+            || !filter_var($address, FILTER_VALIDATE_IP)
+            || !str_contains($name, '.') || filter_var($name, FILTER_VALIDATE_IP) || !is_valid_hostname($name)) {
+            throw new InvalidArgumentException("Enter a valid SSH IP and canonical FQDN for {$hostname}.");
+        }
+        if ($host['status'] === 'registered' && $host['matches'] !== [$name]) {
+            throw new InvalidArgumentException("The canonical FQDN for {$hostname} must match its Satellite record.");
+        }
+        $overrides[$hostname] = ['fqdn' => $name, 'ssh_ip' => inet_ntop(inet_pton($address))];
+    }
+    if (!$overrides) return $hosts;
+    $inventory = onboardingHammerInventory(array_column($overrides, 'fqdn'));
+    if ($inventory === null) throw new RuntimeException('Live Hammer verification is required for manual SSH targets.');
+    $matches = array_count_values(array_column($inventory, 'name'));
+    foreach ($overrides as $hostname => $override) {
+        $count = $matches[$override['fqdn']] ?? 0;
+        if ($count > 1) throw new InvalidArgumentException("Satellite returned multiple matches for {$override['fqdn']}.");
+        $hosts[$hostname] = $override + [
+            'status' => $count === 1 ? 'registered' : 'not_found',
+            'matches' => $count === 1 ? [$override['fqdn']] : [],
+        ] + $hosts[$hostname];
+    }
+    return $hosts;
 }
 
 $preview = null;
@@ -144,8 +193,15 @@ $needsReregistration = false;
 $previewToken = '';
 $hostCollectionInput = '';
 $activationKeyInput = '';
+$manualAddresses = [];
+$manualNames = [];
 $activationKeys = onboardingRegistrationEnabled() && $targetCredentialsAllowed ? onboardingActivationKeyCatalog($pdo) : [];
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?? '', ['review', 'confirm'], true)) {
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'reset') {
+    require_csrf();
+    unset($_SESSION['satellite_onboarding_preview']);
+    header('Location: satellite_onboarding.php', true, 303);
+    exit;
+} elseif (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?? '', ['review', 'confirm'], true)) {
     require_csrf();
     $draft = $_SESSION['satellite_onboarding_preview'] ?? null;
     $token = $_POST['preview_token'] ?? null;
@@ -165,6 +221,32 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?
                 break;
             }
             $selectedHosts[$hostname] = $draft['hosts'][$hostname];
+        }
+        if ($failure === '') {
+            if ($_POST['action'] === 'review') {
+                unset($_SESSION['satellite_onboarding_preview']['reviewed_hosts']);
+                $manualAddresses = is_array($_POST['manual_ssh_ip'] ?? null) ? $_POST['manual_ssh_ip'] : [];
+                $manualNames = is_array($_POST['manual_fqdn'] ?? null) ? $_POST['manual_fqdn'] : [];
+                try {
+                    $selectedHosts = onboardingCheckManualTargets($selectedHosts, $manualAddresses, $manualNames);
+                    $names = array_filter(array_column($selectedHosts, 'fqdn'));
+                    if (count($names) !== count(array_unique($names))) {
+                        throw new InvalidArgumentException('Two selected targets have the same canonical FQDN.');
+                    }
+                    $_SESSION['satellite_onboarding_preview']['reviewed_hosts'] = $selectedHosts;
+                } catch (InvalidArgumentException $e) {
+                    $failure = $e->getMessage();
+                } catch (RuntimeException | JsonException $e) {
+                    $failure = 'Unable to verify the manual SSH targets with Satellite. Try the review again.';
+                }
+            } else {
+                $reviewedHosts = $draft['reviewed_hosts'] ?? [];
+                if (array_keys($selectedHosts) !== array_keys($reviewedHosts)) {
+                    $failure = 'Review the selected targets again before starting the job.';
+                } else {
+                    $selectedHosts = $reviewedHosts;
+                }
+            }
         }
         if ($failure === '') {
             // Reuse the server-side preview. The worker rechecks before registration.
@@ -269,6 +351,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($_POST['action'] ?
         } else {
             try {
                 $preview['hosts'] = matchSatelliteInventory($pdo, $preview['hosts']);
+                try {
+                    onboardingRecordDnsChecks($pdo, $preview['hosts']);
+                } catch (PDOException $e) {
+                    error_log('Unable to record onboarding DNS checks.');
+                }
                 if (!$preview['errors']) {
                     $eligible = array_filter($preview['hosts'], static fn ($host) =>
                         !in_array($host['status'], ['ambiguous', 'duplicate'], true));
@@ -333,7 +420,10 @@ $statusLabel = static fn (array $host): string => $host['status'] === 'not_found
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
             <label for="inventory">One hostname per line, an INI [targets] group, or site|asset|hostname</label>
             <textarea id="inventory" name="inventory" rows="8" maxlength="65536" required spellcheck="false" autocomplete="off"><?= htmlspecialchars($inventoryInput, ENT_QUOTES, 'UTF-8') ?></textarea>
-            <button type="submit">Validate Inventory</button>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <button type="submit">Validate Inventory</button>
+                <button type="submit" class="btn-header" name="action" value="reset" formnovalidate>Reset Precheck</button>
+            </div>
         </form>
     </section>
     <?php if ($failure !== ''): ?>
@@ -361,7 +451,10 @@ $statusLabel = static fn (array $host): string => $host['status'] === 'not_found
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
                 <input type="hidden" name="action" value="review">
                 <input type="hidden" name="preview_token" value="<?= htmlspecialchars($previewToken) ?>">
-                <label><input type="checkbox" id="select-all-targets" disabled> Select all</label>
+                <div style="display:flex;flex-wrap:wrap;gap:8px 20px;">
+                    <label><input type="checkbox" id="select-all-targets" disabled> Select all</label>
+                    <label><input type="checkbox" id="select-new-targets" disabled> Select only Not Yet Registered</label>
+                </div>
                 <div class="table-wrapper">
                 <table class="table precheck-table">
                     <thead><tr><th scope="col">Select</th><th scope="col">Hostname</th><th scope="col">FQDN</th><th scope="col">Inventory Match</th><th scope="col">Host Collection</th><th scope="col">Last Check-in</th><th scope="col">Status</th><th scope="col" class="precheck-indicator">Indicator</th></tr></thead>
@@ -369,17 +462,39 @@ $statusLabel = static fn (array $host): string => $host['status'] === 'not_found
                     <?php foreach ($preview['hosts'] as $host): ?>
                         <tr>
                             <td><input type="checkbox" name="targets[]" value="<?= htmlspecialchars($host['hostname']) ?>" class="onboarding-target" aria-label="<?= htmlspecialchars('Select ' . $host['hostname']) ?>"
+                                <?= $host['status'] === 'not_found' && $host['source'] === 'hammer' && $host['fqdn'] ? 'data-new-target' : '' ?>
                                 <?= in_array($host['hostname'], array_column($review, 'hostname'), true) ? 'checked' : '' ?>
                                 <?= $preview['errors'] || in_array($host['status'], ['ambiguous', 'duplicate'], true) ? 'disabled' : '' ?>></td>
                             <td><?= htmlspecialchars($host['hostname']) ?></td>
                             <td>
                                 <?= htmlspecialchars($host['fqdn'] ?? '—') ?>
                                 <?php if (!$host['fqdn'] && !in_array($host['status'], ['ambiguous', 'duplicate'], true)): ?>
-                                    <div class="muted">Registration blocked for this host. Enter its canonical hostname or check DNS.</div>
+                                    <div class="muted">Confirm a canonical FQDN and SSH IP, or correct DNS and repeat the precheck.</div>
                                 <?php endif; ?>
                                 <?php if (!empty($host['dns']['forward']) && $host['dns']['forward'] !== $host['dns']['reverse']): ?>
                                     <div class="muted">Forward: <?= htmlspecialchars(implode(', ', $host['dns']['forward'])) ?></div>
                                     <div class="muted">Reverse: <?= htmlspecialchars(implode(', ', $host['dns']['reverse']) ?: '—') ?></div>
+                                <?php endif; ?>
+                                <?php if (!empty($host['dns']['complete']) && onboardingDnsReason($host['dns']) !== null): ?>
+                                    <div><a href="dns_anomalies.php?<?= htmlspecialchars(http_build_query(['host' => $host['hostname']])) ?>">View DNS anomaly</a></div>
+                                <?php endif; ?>
+                                <?php if (!$preview['errors'] && $host['source'] === 'hammer' && !in_array($host['status'], ['ambiguous', 'duplicate'], true)
+                                    && (!$host['fqdn'] || (!empty($host['dns']['complete']) && onboardingDnsReason($host['dns']) !== null))): ?>
+                                    <?php
+                                    $key = $host['hostname'];
+                                    $manualHost = $selectedHosts[$key] ?? [];
+                                    $manualIp = $manualHost['ssh_ip'] ?? $manualAddresses[$key] ?? '';
+                                    $manualName = isset($manualHost['ssh_ip']) ? $manualHost['fqdn'] : ($manualNames[$key] ?? '');
+                                    ?>
+                                    <details>
+                                        <summary>Set SSH address manually</summary>
+                                        <label>SSH IP
+                                            <input name="manual_ssh_ip[<?= htmlspecialchars($key) ?>]" value="<?= htmlspecialchars(is_string($manualIp) ? $manualIp : '') ?>" maxlength="45" autocomplete="off">
+                                        </label>
+                                        <label>Canonical FQDN
+                                            <input name="manual_fqdn[<?= htmlspecialchars($key) ?>]" value="<?= htmlspecialchars(is_string($manualName) ? $manualName : '') ?>" maxlength="253" autocomplete="off">
+                                        </label>
+                                    </details>
                                 <?php endif; ?>
                             </td>
                             <td><?= htmlspecialchars(implode(', ', $host['matches']) ?: '—') ?></td>
@@ -418,13 +533,15 @@ $statusLabel = static fn (array $host): string => $host['status'] === 'not_found
             <h2>3. Review Selection</h2>
             <p>Verify the selected hosts. Click <strong>Start Simulation</strong> for a simulated run, or enter the target SSH credentials, confirm the operation, and click <strong>Start Satellite Registration</strong> when available.</p>
             <p><?= count($review) ?> selected host(s).</p>
-            <p>Registration accepts up to <?= ONBOARDING_REGISTRATION_MAX_HOSTS ?> hosts and runs them in consecutive batches of up to <?= ONBOARDING_REGISTRATION_BATCH_SIZE ?>.</p>
+            <p>Registration accepts up to <?= ONBOARDING_REGISTRATION_MAX_HOSTS ?> hosts and runs them in consecutive batches of up to <?= ONBOARDING_REGISTRATION_BATCH_SIZE ?>, with up to <?= ONBOARDING_REGISTRATION_PARALLEL_HOSTS ?> hosts running at once.</p>
             <?php if (count($review) > ONBOARDING_REGISTRATION_BATCH_SIZE && count($review) <= ONBOARDING_REGISTRATION_MAX_HOSTS): ?>
                 <p>This selection will run as <?= (int) ceil(count($review) / ONBOARDING_REGISTRATION_BATCH_SIZE) ?> registration batches.</p>
             <?php endif; ?>
             <ul>
                 <?php foreach ($review as $host): ?>
-                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?> · <?= htmlspecialchars($statusLabel($host)) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
+                    <li><?= htmlspecialchars($host['fqdn'] ?? $host['matches'][0] ?? $host['hostname']) ?>
+                        <?php if (isset($host['ssh_ip'])): ?> · SSH IP <?= htmlspecialchars($host['ssh_ip']) ?><?php endif; ?>
+                        · <?= htmlspecialchars($statusLabel($host)) ?> (<?= $host['source'] === 'hammer' ? 'Hammer' : 'local inventory' ?>)</li>
                 <?php endforeach; ?>
             </ul>
                 <form method="post">
@@ -514,16 +631,29 @@ $statusLabel = static fn (array $host): string => $host['status'] === 'not_found
     }
     const selectAll = document.getElementById('select-all-targets');
     if (selectAll) {
+        const selectNew = document.getElementById('select-new-targets');
         const targets = Array.from(document.querySelectorAll('.onboarding-target:not(:disabled)'));
+        const newTargets = targets.filter(target => target.hasAttribute('data-new-target'));
         selectAll.disabled = targets.length === 0;
+        selectNew.disabled = newTargets.length === 0;
+        const syncSelection = () => {
+            const checked = targets.filter(target => target.checked).length;
+            const checkedNew = newTargets.filter(target => target.checked).length;
+            selectAll.checked = checked > 0 && checked === targets.length;
+            selectAll.indeterminate = checked > 0 && checked < targets.length;
+            selectNew.checked = checkedNew > 0 && checkedNew === newTargets.length && checked === checkedNew;
+            selectNew.indeterminate = checkedNew > 0 && !selectNew.checked;
+        };
         selectAll.addEventListener('change', () => {
             targets.forEach(target => { target.checked = selectAll.checked; });
+            syncSelection();
         });
-        targets.forEach(target => target.addEventListener('change', () => {
-            const checked = targets.filter(item => item.checked).length;
-            selectAll.checked = checked === targets.length;
-            selectAll.indeterminate = checked > 0 && checked < targets.length;
-        }));
+        selectNew.addEventListener('change', () => {
+            targets.forEach(target => { target.checked = selectNew.checked && target.hasAttribute('data-new-target'); });
+            syncSelection();
+        });
+        targets.forEach(target => target.addEventListener('change', syncSelection));
+        syncSelection();
     }
 </script>
 </body>

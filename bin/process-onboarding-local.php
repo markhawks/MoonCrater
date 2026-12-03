@@ -15,7 +15,8 @@ define('APP_MIGRATING', true);
 require __DIR__ . '/../app/config.php';
 require_once APP_ROOT . '/onboarding/registration.php';
 
-$mode = ($argv[1] ?? '') === '--registration' ? 'registration' : 'local_test';
+$hostWorker = ($argv[1] ?? '') === '--registration-host';
+$mode = $hostWorker || ($argv[1] ?? '') === '--registration' ? 'registration' : 'local_test';
 if ($mode === 'registration') {
     require_once APP_ROOT . '/app/Domain/inventory.php';
     require_once APP_ROOT . '/onboarding/hammer.php';
@@ -26,7 +27,19 @@ if (!is_executable('/usr/bin/ansible-playbook')) {
     exit(1);
 }
 
-$job = onboardingClaimJob($pdo, $mode);
+if ($hostWorker) {
+    $jobId = filter_var($argv[2] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    $index = filter_var($argv[3] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    if ($jobId === false || $index === false) exit(2);
+    $lookup = $pdo->prepare("SELECT id, targets, mode FROM onboarding_simulations
+        WHERE id = ? AND mode = 'registration' AND started_at IS NOT NULL AND completed_at IS NULL");
+    $lookup->execute([$jobId]);
+    $job = $lookup->fetch();
+    if (!$job) exit(2);
+    $job['ssh_credentials'] = stream_get_contents(STDIN, 16384);
+} else {
+    $job = onboardingClaimJob($pdo, $mode);
+}
 if ($job === false) {
     if ($mode === 'registration') onboardingRefreshSatelliteMetadata($pdo);
     exit(0);
@@ -36,6 +49,21 @@ $mode = $job['mode'];
 
 $outcomes = [];
 $save = $pdo->prepare('UPDATE onboarding_simulations SET outcomes = CAST(? AS jsonb) WHERE id = ?');
+if ($mode === 'collection_assignment') {
+    foreach (json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR) as $target) {
+        $hostname = $target['hostname'] ?? '';
+        $collection = onboardingNormalizeHostCollection($target['host_collection'] ?? '');
+        $outcomes[] = is_string($hostname) && is_valid_hostname($hostname) && $collection !== null && $collection !== ''
+            ? (onboardingReadSatelliteMetadata('--assign-collection', $hostname, $collection)
+                ?? ['state' => 'Satellite request failed; verify before retrying'])
+            : ['state' => 'Invalid host or collection'];
+        $save->execute([json_encode($outcomes, JSON_THROW_ON_ERROR), $jobId]);
+    }
+    $done = $pdo->prepare('UPDATE onboarding_simulations SET completed_at = CURRENT_TIMESTAMP WHERE id = ?');
+    $done->execute([$jobId]);
+    onboardingRefreshSatelliteMetadata($pdo);
+    exit;
+}
 if ($mode === 'cleaning') {
     require_once APP_ROOT . '/app/Domain/satellite_cleaning.php';
     foreach (json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR) as $target) {
@@ -71,6 +99,42 @@ if ($mode === 'cleaning') {
 }
 if ($mode === 'registration') {
     $targets = json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR);
+    $saveHost = $pdo->prepare("UPDATE onboarding_simulations
+        SET outcomes = jsonb_set(outcomes, ARRAY[CAST(? AS text)], CAST(? AS jsonb), false) WHERE id = ?");
+    if (!$hostWorker) {
+        $save->execute([json_encode(array_fill(0, count($targets), null), JSON_THROW_ON_ERROR), $jobId]);
+        $next = 0;
+        $workers = [];
+        while ($next < count($targets) || $workers) {
+            while ($next < count($targets) && count($workers) < ONBOARDING_REGISTRATION_PARALLEL_HOSTS) {
+                $process = proc_open([PHP_BINARY, __FILE__, '--registration-host', (string) $jobId, (string) $next],
+                    [['pipe', 'r'], ['file', '/dev/null', 'w'], STDERR], $pipes);
+                if (is_resource($process)) {
+                    fwrite($pipes[0], $job['ssh_credentials'] ?? '');
+                    fclose($pipes[0]);
+                    $workers[$next] = $process;
+                } else {
+                    $saveHost->execute([$next, json_encode(['state' => 'Could not start the host worker']), $jobId]);
+                }
+                $next++;
+            }
+            foreach ($workers as $slot => $process) {
+                $workerStatus = proc_get_status($process);
+                if ($workerStatus['running']) continue;
+                proc_close($process);
+                unset($workers[$slot]);
+                if ($workerStatus['exitcode'] !== 0) {
+                    $saveHost->execute([$slot, json_encode(['state' => 'Host worker interrupted; verify before retrying']), $jobId]);
+                }
+            }
+            if ($workers) usleep(100000);
+        }
+        $done = $pdo->prepare('UPDATE onboarding_simulations SET completed_at = CURRENT_TIMESTAMP WHERE id = ?');
+        $done->execute([$jobId]);
+        onboardingRefreshSatelliteMetadata($pdo);
+        exit;
+    }
+    if (!isset($targets[$index])) exit(2);
     try {
         $credentials = onboardingOpenSshCredentials($job['ssh_credentials'] ?? '');
     } catch (RuntimeException | JsonException $e) {
@@ -104,143 +168,148 @@ if ($mode === 'registration') {
         'shell' => 'Bootstrap returned a shell syntax error',
         'unknown' => 'Bootstrap script exited with an error',
     ];
-    foreach ($targets as $target) {
-        $fqdn = $target['fqdn'] ?? '';
-        $outcome = ['state' => 'Precheck rejected', 'steps' => []];
-        $report = static function (string $step) use ($save, $jobId, &$outcomes, &$outcome): void {
-            if (in_array($step, $outcome['steps'], true)) return;
-            $outcome['steps'][] = $step;
-            $pending = $outcomes;
-            $pending[] = ['running' => true, 'steps' => $outcome['steps']];
-            $save->execute([json_encode($pending, JSON_THROW_ON_ERROR), $jobId]);
-        };
-        try {
-            $report('Verify approved target and live Satellite inventory');
-            $hostCollection = onboardingNormalizeHostCollection($target['host_collection'] ?? '');
-            if ($hostCollection === null) {
-                $outcome['state'] = 'Invalid Host Collection name';
-                throw new RuntimeException('Invalid Host Collection name.');
-            }
-            $activationKey = $target['activation_key'] ?? null;
-            if ($activationKey !== null) {
-                $outcome['state'] = 'Activation key changed or could not be verified';
-                $report('Verify activation key and its Satellite assignments');
-                if ($hostCollection !== '' || !is_int($activationKey['id'] ?? null)
-                    || onboardingReadSatelliteMetadata($activationKey['id']) != $activationKey) {
-                    throw new RuntimeException('Activation key verification failed.');
-                }
-            }
-            if ($credentials === null) {
-                $outcome['state'] = 'Target SSH credentials unavailable';
-                throw new RuntimeException('Target SSH credentials unavailable.');
-            }
-            if (!onboardingRegistrationEnabled()) throw new RuntimeException('Registration disabled.');
-            if (!is_string($fqdn) || !str_contains($fqdn, '.') || !is_valid_hostname($fqdn)
-                || filter_var($fqdn, FILTER_VALIDATE_IP)) {
-                throw new RuntimeException('Invalid target identity.');
-            }
-            $protected->execute([$fqdn]);
-            if ($protected->fetchColumn() !== false) throw new RuntimeException('Infrastructure host is protected.');
-            $find = static function () use ($fqdn): array {
-                $inventory = onboardingHammerInventory([$fqdn]);
-                if ($inventory === null) throw new RuntimeException('Live Hammer is required.');
-                return array_values(array_filter($inventory, static fn (array $row): bool => $row['name'] === $fqdn));
-            };
-            $existing = $find();
-            $expectedExisting = $target['status'] === 'registered' && ($target['matches'] ?? []) === [$fqdn];
-            if (count($existing) !== ($expectedExisting ? 1 : 0)) throw new RuntimeException('Satellite inventory changed.');
-            $outcome['state'] = 'Ansible failed';
-            $varsFile = tempnam('/dev/shm', 'mooncrater-vars-');
-            if ($varsFile === false || dirname($varsFile) !== '/dev/shm') {
-                if (is_string($varsFile)) unlink($varsFile);
-                throw new RuntimeException('Unable to allocate a temporary credential file in memory.');
-            }
-            try {
-                $payload = json_encode($credentials + [
-                    'mooncrater_host_collection' => $hostCollection,
-                    'mooncrater_activation_key' => $activationKey['name'] ?? '',
-                ], JSON_THROW_ON_ERROR);
-                if (!chmod($varsFile, 0600) || file_put_contents($varsFile, $payload) !== strlen($payload)) {
-                    throw new RuntimeException('Unable to write temporary Ansible variables.');
-                }
-                unset($payload);
-                $process = proc_open(
-                ['/usr/bin/timeout', '--kill-after=10s', '300s', '/usr/bin/ansible-playbook',
-                    '-i', $fqdn . ',', APP_ROOT . '/onboarding/register.yml',
-                    '--ssh-common-args=-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null',
-                    '-e', '@' . ONBOARDING_REGISTRATION_PROFILE,
-                    '-e', '@' . $varsFile],
-                [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']],
-                $pipes,
-                '/tmp',
-                ['PATH' => '/usr/bin:/bin', 'HOME' => '/var/lib/mooncrater-onboarding',
-                    'NO_PROXY' => getenv('NO_PROXY') ?: '', 'no_proxy' => getenv('no_proxy') ?: '',
-                    'ANSIBLE_CONFIG' => '/etc/mooncrater/onboarding-ansible.cfg', 'ANSIBLE_HOST_KEY_CHECKING' => 'False',
-                    'ANSIBLE_NOCOLOR' => '1', 'ANSIBLE_STDOUT_CALLBACK' => 'default']
-                );
-                $outcome['exit_code'] = 127;
-                if (is_resource($process)) {
-                    try {
-                        // Persist approved task headings and fixed bootstrap diagnostics only.
-                        while (($line = fgets($pipes[1], 4096)) !== false) {
-                            if (preg_match('/\ATASK \[([^\]]+)\] \*+\s*\z/', $line, $match) && isset($visibleTasks[$match[1]])) {
-                                $report($match[1]);
-                            }
-                            if (preg_match('/"msg":\s*"MoonCrater bootstrap ([a-z]+) rc=([0-9]{1,3})"/', $line, $match)
-                                && isset($bootstrapFailures[$match[1]])) {
-                                $outcome['bootstrap_failure'] = $bootstrapFailures[$match[1]] . ' (exit ' . (int) $match[2] . ')';
-                                $report($outcome['bootstrap_failure']);
-                            }
-                            if (preg_match('/"msg":\s*"MoonCrater preflight: \/etc\/rhsm\/rhsm\.conf is missing or empty"/', $line)) {
-                                $outcome['state'] = 'Missing or empty /etc/rhsm/rhsm.conf';
-                                $report($outcome['state']);
-                            }
-                        }
-                    } finally {
-                        fclose($pipes[1]);
-                        $outcome['exit_code'] = proc_close($process);
-                    }
-                }
-            } finally {
-                unlink($varsFile);
-            }
-            if ($outcome['exit_code'] !== 0) {
-                $reachedRegistration = in_array('Execute the Satellite registration command', $outcome['steps'], true);
-                if ($outcome['exit_code'] === 4) {
-                    $outcome['state'] = 'Target unreachable by Ansible over SSH';
-                } elseif (isset($outcome['bootstrap_failure'])) {
-                    $outcome['state'] = 'Satellite bootstrap failed';
-                } elseif (in_array('Install missing Subscription Manager with osupdate', $outcome['steps'], true)
-                    && !in_array('Check Subscription Manager configuration', $outcome['steps'], true)) {
-                    $outcome['state'] = 'Subscription Manager installation with osupdate failed';
-                }
-                if ($expectedExisting || !$reachedRegistration) {
-                    throw new RuntimeException('Ansible failed before registration could be confirmed.');
-                }
-            }
-            $outcome['state'] = $outcome['exit_code'] === 0
-                ? 'Satellite verification failed'
-                : 'Registration command failed; host not confirmed on Satellite';
-            $report('Confirm registration with Hammer');
-            for ($attempt = 0; $attempt < 3; $attempt++) {
-                $matches = $find();
-                if ($matches || $attempt === 2) break;
-                sleep(3);
-            }
-            if (count($matches) !== 1) throw new RuntimeException('Registered host not confirmed.');
-            $outcome['state'] = 'Inventory sync failed';
-            $report('Update MoonCrater inventory');
-            onboardingSyncRegisteredHost($pdo, $matches[0]);
-            $outcome['state'] = $outcome['exit_code'] === 0 ? 'Registered and inventory synced' : 'Host found and synced; Ansible reported an error';
-        } catch (RuntimeException | JsonException $e) {
-            // Save only the failed stage. Ansible output can contain registration credentials.
+    $target = $targets[$index];
+    $fqdn = $target['fqdn'] ?? '';
+    $outcome = ['state' => 'Precheck rejected', 'steps' => []];
+    $report = static function (string $step) use ($saveHost, $jobId, $index, &$outcome): void {
+        if (in_array($step, $outcome['steps'], true)) return;
+        $outcome['steps'][] = $step;
+        $saveHost->execute([$index, json_encode(['running' => true, 'steps' => $outcome['steps']], JSON_THROW_ON_ERROR), $jobId]);
+    };
+    try {
+        $report('Verify approved target and live Satellite inventory');
+        $hostCollection = onboardingNormalizeHostCollection($target['host_collection'] ?? '');
+        if ($hostCollection === null) {
+            $outcome['state'] = 'Invalid Host Collection name';
+            throw new RuntimeException('Invalid Host Collection name.');
         }
-        $outcomes[] = $outcome;
-        $save->execute([json_encode($outcomes, JSON_THROW_ON_ERROR), $jobId]);
+        $activationKey = $target['activation_key'] ?? null;
+        if ($activationKey !== null) {
+            $outcome['state'] = 'Activation key changed or could not be verified';
+            $report('Verify activation key and its Satellite assignments');
+            if ($hostCollection !== '' || !is_int($activationKey['id'] ?? null)
+                || onboardingReadSatelliteMetadata($activationKey['id']) != $activationKey) {
+                throw new RuntimeException('Activation key verification failed.');
+            }
+        }
+        if ($credentials === null) {
+            $outcome['state'] = 'Target SSH credentials unavailable';
+            throw new RuntimeException('Target SSH credentials unavailable.');
+        }
+        if (!onboardingRegistrationEnabled()) throw new RuntimeException('Registration disabled.');
+        if (!is_string($fqdn) || !str_contains($fqdn, '.') || !is_valid_hostname($fqdn)
+            || filter_var($fqdn, FILTER_VALIDATE_IP)) {
+            throw new RuntimeException('Invalid target identity.');
+        }
+        $sshIp = $target['ssh_ip'] ?? null;
+        if ($sshIp !== null && (!is_string($sshIp) || !filter_var($sshIp, FILTER_VALIDATE_IP))) {
+            $outcome['state'] = 'Invalid manual SSH IP';
+            throw new RuntimeException('Invalid manual SSH IP.');
+        }
+        $protected->execute([$fqdn]);
+        if ($protected->fetchColumn() !== false) throw new RuntimeException('Infrastructure host is protected.');
+        $find = static function () use ($fqdn): array {
+            $inventory = onboardingHammerInventory([$fqdn]);
+            if ($inventory === null) throw new RuntimeException('Live Hammer is required.');
+            return array_values(array_filter($inventory, static fn (array $row): bool => $row['name'] === $fqdn));
+        };
+        $existing = $find();
+        $expectedExisting = $target['status'] === 'registered' && ($target['matches'] ?? []) === [$fqdn];
+        if (count($existing) !== ($expectedExisting ? 1 : 0)) throw new RuntimeException('Satellite inventory changed.');
+        $outcome['state'] = 'Ansible failed';
+        $varsFile = tempnam('/dev/shm', 'mooncrater-vars-');
+        if ($varsFile === false || dirname($varsFile) !== '/dev/shm') {
+            if (is_string($varsFile)) unlink($varsFile);
+            throw new RuntimeException('Unable to allocate a temporary credential file in memory.');
+        }
+        try {
+            $connection = $sshIp === null ? [] : ['ansible_host' => $sshIp];
+            $payload = json_encode($credentials + $connection + [
+                'mooncrater_host_collection' => $hostCollection,
+                'mooncrater_activation_key' => $activationKey['name'] ?? '',
+            ], JSON_THROW_ON_ERROR);
+            if (!chmod($varsFile, 0600) || file_put_contents($varsFile, $payload) !== strlen($payload)) {
+                throw new RuntimeException('Unable to write temporary Ansible variables.');
+            }
+            unset($payload);
+            $process = proc_open(
+            ['/usr/bin/timeout', '--kill-after=10s', '600s', '/usr/bin/ansible-playbook',
+                '-i', $fqdn . ',', APP_ROOT . '/onboarding/register.yml',
+                '--ssh-common-args=-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null',
+                '-e', '@' . ONBOARDING_REGISTRATION_PROFILE,
+                '-e', '@' . $varsFile],
+            [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']],
+            $pipes,
+            '/tmp',
+            ['PATH' => '/usr/bin:/bin', 'HOME' => '/var/lib/mooncrater-onboarding',
+                'NO_PROXY' => getenv('NO_PROXY') ?: '', 'no_proxy' => getenv('no_proxy') ?: '',
+                'ANSIBLE_CONFIG' => '/etc/mooncrater/onboarding-ansible.cfg', 'ANSIBLE_HOST_KEY_CHECKING' => 'False',
+                'ANSIBLE_NOCOLOR' => '1', 'ANSIBLE_STDOUT_CALLBACK' => 'default']
+            );
+            $outcome['exit_code'] = 127;
+            if (is_resource($process)) {
+                try {
+                    // Persist approved task headings and fixed bootstrap diagnostics only.
+                    while (($line = fgets($pipes[1], 4096)) !== false) {
+                        if (preg_match('/\ATASK \[([^\]]+)\] \*+\s*\z/', $line, $match) && isset($visibleTasks[$match[1]])) {
+                            $report($match[1]);
+                        }
+                        if (preg_match('/"msg":\s*"MoonCrater bootstrap ([a-z]+) rc=([0-9]{1,3})"/', $line, $match)
+                            && isset($bootstrapFailures[$match[1]])) {
+                            $outcome['bootstrap_failure'] = $bootstrapFailures[$match[1]] . ' (exit ' . (int) $match[2] . ')';
+                            $report($outcome['bootstrap_failure']);
+                        }
+                        if (preg_match('/"msg":\s*"MoonCrater preflight: \/etc\/rhsm\/rhsm\.conf is missing or empty"/', $line)) {
+                            $outcome['state'] = 'Missing or empty /etc/rhsm/rhsm.conf';
+                            $report($outcome['state']);
+                        }
+                    }
+                } finally {
+                    fclose($pipes[1]);
+                    $outcome['exit_code'] = proc_close($process);
+                }
+            }
+        } finally {
+            unlink($varsFile);
+        }
+        if ($outcome['exit_code'] !== 0) {
+            $reachedRegistration = in_array('Execute the Satellite registration command', $outcome['steps'], true);
+            if ($outcome['exit_code'] === 4) {
+                $outcome['state'] = 'Target unreachable by Ansible over SSH';
+            } elseif (isset($outcome['bootstrap_failure'])) {
+                $outcome['state'] = 'Satellite bootstrap failed';
+            } elseif (in_array('Install missing Subscription Manager with osupdate', $outcome['steps'], true)
+                && !in_array('Check Subscription Manager configuration', $outcome['steps'], true)) {
+                $outcome['state'] = 'Subscription Manager installation with osupdate failed';
+            }
+            if ($expectedExisting || !$reachedRegistration) {
+                throw new RuntimeException('Ansible failed before registration could be confirmed.');
+            }
+        }
+        $outcome['state'] = match ($outcome['exit_code']) {
+            0 => 'Satellite verification failed',
+            124 => 'Ansible timed out; host not confirmed on Satellite',
+            default => 'Registration command failed; host not confirmed on Satellite',
+        };
+        $report('Confirm registration with Hammer');
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $matches = $find();
+            if ($matches || $attempt === 2) break;
+            sleep(3);
+        }
+        if (count($matches) !== 1) throw new RuntimeException('Registered host not confirmed.');
+        $outcome['state'] = 'Inventory sync failed';
+        $report('Update MoonCrater inventory');
+        onboardingSyncRegisteredHost($pdo, $matches[0]);
+        $outcome['state'] = match ($outcome['exit_code']) {
+            0 => 'Registered and inventory synced',
+            124 => 'Host found and synced; Ansible timed out',
+            default => 'Host found and synced; Ansible reported an error',
+        };
+    } catch (RuntimeException | JsonException $e) {
+        // Save only the failed stage. Ansible output can contain registration credentials.
     }
-    $done = $pdo->prepare('UPDATE onboarding_simulations SET completed_at = CURRENT_TIMESTAMP WHERE id = ?');
-    $done->execute([$jobId]);
-    onboardingRefreshSatelliteMetadata($pdo);
+    $saveHost->execute([$index, json_encode($outcome, JSON_THROW_ON_ERROR), $jobId]);
     exit;
 }
 foreach (['success', 'failure'] as $expected) {

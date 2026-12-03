@@ -19,6 +19,11 @@ restrictive. Enable HTTPS before exposing the service beyond a trusted network.
 
 ## Upgrade
 
+After upgrading to 1.56, apply database migrations 012–014 using the normal
+migration command. They add registration batching, saved Host Collection names,
+and DNS anomaly tracking. To enable the optional nightly Satellite inventory,
+follow the [Satellite setup guide](SATELLITE_SETUP.md).
+
 On RHEL 10 installations created with the dedicated installer, update the Git clone and run
 `sudo ./setup/rhel10/update.sh`. The updater creates a PostgreSQL backup and preserves credentials,
 users and runtime data. See `setup/rhel10/README.md` for details.

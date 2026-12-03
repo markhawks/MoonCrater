@@ -24,15 +24,19 @@ MoonCrater provides a unified operational view of Linux patching inventories. It
 missing and unhealthy hosts, tracks RHEL migration progress over time, keeps Satellite and Capsule
 infrastructure visible, and supports migration planning notes without replacing the source systems.
 
-Current application version: **1.55**.
+Current application version: **1.56**.
 
 ## Features
 
 - Unified External and Red Hat Satellite inventory.
 - Host states: `active`, `unhealthy`, `missing`, and `excluded`.
 - Dedicated management for Satellite and Capsule infrastructure hosts.
-- Guided **Satellite Server Onboarding** with a live Hammer precheck, simulation, real registration, per-host console, and Quiet mode.
-- **Satellite Inventory Management** for daily on-demand CSV generation, browsing and importing Satellite exports, manual Satellite and External uploads, and filtered CSV downloads.
+- Guided **Satellite Server Onboarding** with live Hammer prechecks and simulation. Register up to 100 hosts per request in batches of 20, with up to five hosts running concurrently.
+- Choose a Satellite activation key and see its Content View, lifecycle environment, and assigned collections, or use the automatic key and enter a custom Host Collection.
+- **Onboarding History** includes per-host consoles, Quiet mode, completion totals, and recovery of interrupted Host Collection assignments.
+- **Satellite Host Collections** displays monitored memberships, member check-in status, and filtered exports.
+- **DNS Anomalies** tracks precheck findings per IP and exports PTR evidence as CSV. Approve an SSH IP and canonical name in the precheck when DNS is inconsistent.
+- **Satellite Inventory Management** supports scheduled or on-demand daily CSV generation and import, live inventory comparison, and selective synchronization. The dashboard shows timestamped Satellite and MoonCrater counts.
 - **Satellite Server Cleaning** for live-verified removal of stale hosts, with automatic local reconciliation and a persistent removal log.
 - Configurable Satellite and multiple Capsule roles in Settings, collapsible infrastructure cards, and improved health and anomaly counters.
 - RHEL 7, 8, 9, and 10 inventory and kernel statistics.
@@ -76,13 +80,13 @@ No container runtime is required.
 
 ### RPM on RHEL 10.3
 
-For a fresh installation, obtain `mooncrater-1.55-1.el10.noarch.rpm` and its SHA-256 checksum from the
-[MoonCrater 1.55 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) or build them locally.
+For a fresh installation, obtain `mooncrater-1.56-1.el10.noarch.rpm` and its SHA-256 checksum from the
+[MoonCrater 1.56 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.56) or build them locally.
 With the RHEL package repositories enabled, run:
 
 ```bash
-sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
-sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.56-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.56-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 

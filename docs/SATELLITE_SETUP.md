@@ -1,6 +1,6 @@
 # Satellite integration setup
 
-This procedure applies to MoonCrater 1.55 on an RPM or Git installation. Start with the
+This procedure applies to MoonCrater 1.56 on an RPM or Git installation. Start with the
 [RHEL 10 installation guide](../setup/rhel10/README.md) or the [Apache and PostgreSQL guide](INSTALL.md).
 The examples assume the application is installed in `/opt/mooncrater` and PHP runs as `apache`.
 
@@ -81,7 +81,7 @@ records are removed from the current inventory.
 
 ## 4. Enable remote CSV management
 
-With the exporter running on Satellite, install the 1.55
+With the exporter running on Satellite, install the 1.56
 [`mooncrater-request-export` wrapper](../setup/satellite/README.md#on-demand-inventory-export).
 The forced command uses a separate key and the same SSH hostname and username as the Hammer
 profile. The account must own the configured exporter and be authorized to start system services.

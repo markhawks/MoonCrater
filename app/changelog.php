@@ -2,8 +2,16 @@
 declare(strict_types=1);
 
 return [
-    'Unreleased' => [
+    '1.56' => [
+        'date' => '2026-12-03',
         'changes' => [
+            'Add precheck reset and selection of only confirmed new hosts.',
+            'Make recent onboarding jobs collapsible and show success counts, completion summaries, and a New Job action.',
+            'Report registration timeouts explicitly and allow up to ten minutes per host.',
+            'Allow a manual SSH IP for onboarding targets with DNS anomalies and remove resolved anomalies after a clean rescan.',
+            'Track onboarding DNS anomalies and export their per-address reverse lookups for DNS cleanup.',
+            'Complete interrupted Host Collection assignments from onboarding history and add hosts to other collections from their details.',
+            'Run up to five Satellite registrations concurrently and show each host’s console in Onboarding History.',
             'Show the nightly Satellite inventory schedule, timer status and next run in Inventory Management.',
             'Schedule a nightly Satellite inventory export and import, with results visible in Inventory Management.',
             'Show separate Satellite and MoonCrater inventory counts with the timestamp of each count.',
@@ -16,6 +24,8 @@ return [
             'Accept internal .local hostnames in onboarding when forward and reverse resolution agree.',
             'Report SSH reachability failures separately from Satellite verification during onboarding.',
             'Added Satellite Host Collections in Statistics & Views, with configurable monitoring, member details and CSV export.',
+            'Show Satellite memberships in the precheck and allow activation key selection with Content View, lifecycle, and collection details.',
+            'Allow a custom Host Collection when the automatic activation key is used.',
             'Added a Server Cleaning table for dashboard Unhealthy hosts, with live Last Check-in verification before removal.',
             'Added Live Satellite Diff directly in Satellite Inventory Management, with exact hostname comparison, possible alias detection, and selective synchronization to MoonCrater.',
         ],

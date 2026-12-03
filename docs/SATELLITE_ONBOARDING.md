@@ -66,7 +66,7 @@ sudo systemctl enable --now mooncrater-onboarding-local.timer
 Real registration is opt-in. The portal requires a live Hammer precheck, a
 resolved FQDN, and explicit operator approval. A registration request can contain
 up to 100 hosts. MoonCrater queues consecutive jobs of up to 20 hosts, runs the
-hosts one at a time, and shows all linked batches in Onboarding History.
+hosts with up to five running concurrently, and shows all linked batches in Onboarding History.
 The worker rechecks registration before calling Ansible.
 It verifies the result with Hammer and updates that host's inventory row.
 The full import remains responsible for reconciling the entire inventory.
@@ -90,6 +90,18 @@ The precheck shows the Host Collections of each unambiguously matched Satellite
 host. The worker refreshes membership data from Satellite while idle. The
 precheck reports membership as unavailable when a recent snapshot or the
 host's Satellite ID is missing.
+
+Administrators can open **Statistics & Views → DNS Anomalies** to review
+onboarding DNS checks. The inventory stores each address with its reverse
+names and records whether the host was blocked or remained eligible for
+review. A later clean precheck removes the entry. The CSV export
+respects the selected filters and includes a row per address.
+
+For a DNS anomaly, use **Set SSH address manually** in the precheck to enter
+an SSH IP and the canonical FQDN. Review shows both values and checks the
+canonical name against live Satellite. Ansible connects to the selected IP
+and checks `hostname -f` before modifying the host. Manual selection leaves
+the DNS report open until a clean scan confirms the repair.
 
 Open **Statistics & Views → Satellite Host Collections** to monitor collections.
 Administrators can choose monitored collections from the Satellite catalog. The

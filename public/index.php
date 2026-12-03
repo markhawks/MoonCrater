@@ -910,6 +910,7 @@ if (file_exists('import_satellite.php')) {
             ['url' => 'kernel_stats.php', 'label' => 'Kernel Stats', 'icon' => '⚙️', 'separator' => true],
             ['url' => 'migration_trends.php', 'label' => 'Migration Trends', 'icon' => '&#8644;'],
             ['url' => 'satellite_host_collections.php', 'label' => 'Satellite Host Collections', 'icon' => '&#9776;'],
+            ...($is_admin ? [['url' => 'dns_anomalies.php', 'label' => 'DNS Anomalies', 'icon' => '&#9888;']] : []),
         ];
         foreach ($stat_links as $lnk): ?>
             <?php if (!empty($lnk['separator'])): ?>

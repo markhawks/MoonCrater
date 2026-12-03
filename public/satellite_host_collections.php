@@ -15,17 +15,35 @@ $error = '';
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     require_admin($pdo);
     require_csrf();
-    $ids = $_POST['collections'] ?? [];
-    if (!$snapshot || !$snapshot['fresh'] || !is_array($ids)
-        || array_filter($ids, static fn ($id) => !is_string($id) || !isset($collections[$id]))) {
-        $error = 'Choose collections from the current Satellite catalog.';
+    if (($_POST['action'] ?? '') === 'add_to_collection') {
+        $hostId = filter_var($_POST['host'] ?? null, FILTER_VALIDATE_INT);
+        $destinationId = filter_var($_POST['destination'] ?? null, FILTER_VALIDATE_INT);
+        $host = $snapshot['hosts'][$hostId] ?? null;
+        $destination = $collections[$destinationId] ?? '';
+        if ($snapshot && $snapshot['fresh'] && empty($snapshot['sync_failed']) && onboardingRegistrationEnabled()
+            && $host && $destination !== '' && onboardingNormalizeHostCollection($destination) === $destination
+            && !in_array($destinationId, $host['collections'], true)) {
+            $assignmentId = onboardingQueueCollectionAssignment($pdo, (string) $_SESSION['username'], [
+                ['hostname' => $host['hostname'], 'host_collection' => $destination],
+            ]);
+            audit_event('onboarding.collection_assignment_queued', ['job_id' => $assignmentId, 'hosts' => 1]);
+            header('Location: onboarding_history.php?job=' . $assignmentId . '#job-details', true, 303);
+            exit;
+        }
+        $error = 'Choose an available destination for the selected Satellite host.';
     } else {
-        $save = $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value)
-            VALUES ('satellite_monitored_collections', ?) ON CONFLICT (setting_key) DO UPDATE
-            SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP");
-        $save->execute([json_encode(array_values(array_unique(array_map('intval', $ids))), JSON_THROW_ON_ERROR)]);
-        header('Location: satellite_host_collections.php', true, 303);
-        exit;
+        $ids = $_POST['collections'] ?? [];
+        if (!$snapshot || !$snapshot['fresh'] || !is_array($ids)
+            || array_filter($ids, static fn ($id) => !is_string($id) || !isset($collections[$id]))) {
+            $error = 'Choose collections from the current Satellite catalog.';
+        } else {
+            $save = $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value)
+                VALUES ('satellite_monitored_collections', ?) ON CONFLICT (setting_key) DO UPDATE
+                SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP");
+            $save->execute([json_encode(array_values(array_unique(array_map('intval', $ids))), JSON_THROW_ON_ERROR)]);
+            header('Location: satellite_host_collections.php', true, 303);
+            exit;
+        }
     }
 }
 
@@ -224,6 +242,25 @@ $escape = static fn ($value): string => htmlspecialchars((string) $value, ENT_QU
                 <dt>Content View</dt><dd><?= $escape($detail['view'] ?: 'Missing') ?></dd>
                 <?php if ($detail['role'] !== ''): ?><dt>Infrastructure Role</dt><dd><?= $escape($detail['role']) ?></dd><?php endif; ?>
             </dl>
+            <?php if ($is_admin && $snapshot['fresh'] && empty($snapshot['sync_failed']) && onboardingRegistrationEnabled()): ?>
+                <?php $destinations = array_diff_key($collections, array_flip($detail['collections'])); ?>
+                <?php $destinations = array_filter($destinations, static fn ($name) => onboardingNormalizeHostCollection($name) === $name); ?>
+                <?php if ($destinations): ?>
+                    <form method="post" class="collection-actions" onsubmit="return confirm('Add this host to the selected collection on Satellite?');">
+                        <input type="hidden" name="csrf_token" value="<?= $escape(csrf_token()) ?>">
+                        <input type="hidden" name="host" value="<?= $hostId ?>">
+                        <label>Destination Host Collection
+                            <select name="destination" required>
+                                <option value="">Select a collection</option>
+                                <?php foreach ($destinations as $id => $name): ?>
+                                    <option value="<?= $id ?>"><?= $escape($name) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <button type="submit" name="action" value="add_to_collection">Add to Collection</button>
+                    </form>
+                <?php endif; ?>
+            <?php endif; ?>
         </section>
     <?php endif; ?>
 </main>

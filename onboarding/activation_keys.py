@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from clean_host import satellite_api
+from clean_host import matching_hosts, satellite_api
 
 
 def reference(value):
@@ -92,6 +92,25 @@ def host_collections(request, organization):
     return {'collections': collections, 'hosts': hosts, 'satellite_host_count': len(host_ids)}
 
 
+def assign_collection(request, organization, hostname, name):
+    org_id = organization_id(request, organization)
+    hosts = matching_hosts(request, hostname, org_id)
+    collections = request('/katello/api/host_collections', {
+        'organization_id': org_id, 'search': 'name = ' + json.dumps(name), 'per_page': 2,
+    })['results']
+    if len(hosts) != 1 or hosts[0]['organization_id'] != org_id:
+        return {'state': 'Host identity could not be verified on Satellite'}
+    if len(collections) != 1 or collections[0]['name'] != name or collections[0]['organization_id'] != org_id:
+        return {'state': 'Host Collection could not be verified on Satellite'}
+    host_id = int(hosts[0]['id'])
+    path = f"/katello/api/host_collections/{int(collections[0]['id'])}"
+    if host_id in request(path)['host_ids']:
+        return {'state': 'Already in collection; verified on Satellite'}
+    request(path + '/add_hosts', method='PUT', body={'host_ids': [host_id]})
+    return {'state': 'Added and verified on Satellite' if host_id in request(path)['host_ids']
+            else 'Assignment requested but membership could not be verified'}
+
+
 def main():
     try:
         profile_path, *args = sys.argv[1:]
@@ -99,7 +118,9 @@ def main():
             profile = yaml.safe_load(config)
         request = satellite_api(profile)
         organization = profile['satellite_organization']
-        if args == ['--host-collections']:
+        if len(args) == 3 and args[0] == '--assign-collection':
+            result = assign_collection(request, organization, args[1], args[2])
+        elif args == ['--host-collections']:
             result = host_collections(request, organization)
         elif args:
             key_id = int(args[0])

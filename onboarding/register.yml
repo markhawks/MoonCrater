@@ -78,6 +78,10 @@
       delegate_to: localhost
       no_log: true
       when: not (mooncrater_activation_key | default(''))
+      register: collection_ready
+      until: collection_ready is succeeded
+      retries: 3
+      delay: 2
 
     - name: Generate the registration command
       theforeman.foreman.registration_command:

@@ -27,9 +27,12 @@ def satellite_api(profile):
     auth = 'Basic ' + base64.b64encode(raw_auth).decode('ascii')
     opener = build_opener(ProxyHandler({}), NoRedirect())
 
-    def request(path, params=None, method='GET', allow_missing=False):
+    def request(path, params=None, method='GET', allow_missing=False, body=None):
         url = base + path + ('?' + urlencode(params) if params else '')
-        req = Request(url, method=method, headers={'Authorization': auth, 'Accept': 'application/json'})
+        headers = {'Authorization': auth, 'Accept': 'application/json'}
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        req = Request(url, data=json.dumps(body).encode() if body is not None else None, method=method, headers=headers)
         try:
             with opener.open(req, timeout=8) as response:
                 return json.load(response) if method == 'GET' else True

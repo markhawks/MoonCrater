@@ -8,12 +8,12 @@ development and production. The target server needs access to its enabled RHEL p
 
 ## Fresh installation from RPM
 
-Obtain the unsigned RPM and its SHA-256 file from the [MoonCrater 1.55 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.55) or build them locally.
+Obtain the unsigned RPM and its SHA-256 file from the [MoonCrater 1.56 release](https://github.com/markhawks/MoonCrater/releases/tag/v1.56) or build them locally.
 On RHEL 10.3 with package repositories enabled:
 
 ```bash
-sha256sum -c mooncrater-1.55-1.el10.noarch.rpm.sha256
-sudo dnf install ./mooncrater-1.55-1.el10.noarch.rpm
+sha256sum -c mooncrater-1.56-1.el10.noarch.rpm.sha256
+sudo dnf install ./mooncrater-1.56-1.el10.noarch.rpm
 sudo mooncrater-setup
 ```
 
@@ -88,11 +88,11 @@ For a server behind a proxy, create the root-owned file
 entries, one per line, without shell quotes or `export`. Both the RPM download
 and DNF inherit these settings. DNF also honors its system configuration.
 
-For a manual RPM upgrade to 1.55, back up PostgreSQL, verify the RPM checksum,
+For a manual RPM upgrade to 1.56, back up PostgreSQL, verify the RPM checksum,
 install the package and apply any pending migrations:
 
 ```bash
-sudo dnf upgrade ./mooncrater-1.55-1.el10.noarch.rpm
+sudo dnf upgrade ./mooncrater-1.56-1.el10.noarch.rpm
 sudo php /opt/mooncrater/bin/migrate.php --apache-env
 sudo apachectl configtest
 sudo systemctl reload php-fpm httpd
@@ -147,14 +147,14 @@ Optional update variables:
 ## Build the RPM from a clean Git ref
 
 Install `rpm-build`, then build from a reviewed commit or release tag. The archive prefix must
-match the version in the spec. The example builds 1.55 for RHEL 10 without including local data:
+match the version in the spec. The example builds 1.56 for RHEL 10 without including local data:
 
 ```bash
 topdir=$(mktemp -d)
 mkdir -p "$topdir/SOURCES" dist/rpm
-git archive --format=tar.gz --prefix=mooncrater-1.55/ --output="$topdir/SOURCES/mooncrater-1.55.tar.gz" v1.55
+git archive --format=tar.gz --prefix=mooncrater-1.56/ --output="$topdir/SOURCES/mooncrater-1.56.tar.gz" v1.56
 rpmbuild -bb --define "_topdir $topdir" --define 'dist .el10' setup/rpm/mooncrater.spec
-rpm_file=mooncrater-1.55-1.el10.noarch.rpm
+rpm_file=mooncrater-1.56-1.el10.noarch.rpm
 cp "$topdir/RPMS/noarch/$rpm_file" dist/rpm/
 (cd dist/rpm && sha256sum "$rpm_file" > "$rpm_file.sha256" && sha256sum -c "$rpm_file.sha256")
 rpm -qpl "dist/rpm/$rpm_file"

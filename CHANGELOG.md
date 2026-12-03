@@ -4,6 +4,15 @@ All notable changes to MoonCrater are documented here. Dates use the ISO `YYYY-M
 
 ## [Unreleased]
 
+## [1.56] - 2026-12-03
+
+- Add precheck reset and selection of only confirmed new hosts.
+- Make recent onboarding jobs collapsible and show per-job success counts, a completion summary, and a New Job action.
+- Report registration timeouts explicitly and allow up to ten minutes per host.
+- Allow an approved manual SSH IP and canonical hostname for onboarding targets with DNS anomalies. Remove anomalies after a clean rescan.
+- Track onboarding DNS anomalies and export one row per host and IP address for DNS cleanup.
+- Complete interrupted Host Collection assignments from onboarding history and add existing hosts to other collections from their details.
+- Run up to five Satellite registrations concurrently and show each host’s console in Onboarding History.
 - Show the nightly Satellite inventory schedule, timer status and next run in Inventory Management.
 - Schedule a nightly Satellite inventory export and import, with results visible in Inventory Management.
 - Show separate Satellite and MoonCrater inventory counts with the timestamp of each count.

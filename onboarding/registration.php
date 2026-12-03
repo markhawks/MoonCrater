@@ -4,6 +4,7 @@ declare(strict_types=1);
 const ONBOARDING_REGISTRATION_FLAG = '/etc/mooncrater/onboarding-registration.enabled';
 const ONBOARDING_REGISTRATION_PROFILE = '/etc/mooncrater/onboarding-registration.yml';
 const ONBOARDING_REGISTRATION_BATCH_SIZE = 20;
+const ONBOARDING_REGISTRATION_PARALLEL_HOSTS = 5;
 const ONBOARDING_REGISTRATION_MAX_HOSTS = 100;
 const ONBOARDING_SSH_PUBLIC_KEY = '/etc/mooncrater/onboarding-credentials.pub.pem';
 const ONBOARDING_SSH_PRIVATE_KEY = '/etc/mooncrater/onboarding-credentials.key.pem';
@@ -61,7 +62,7 @@ function onboardingClaimJob(PDO $pdo, string $mode): array|false
             LEFT JOIN onboarding_simulations AS preceding
                 ON preceding.registration_group = queued.registration_group
                 AND preceding.batch_number = queued.batch_number - 1
-            WHERE queued.mode IN (?, ?) AND queued.started_at IS NULL AND queued.completed_at IS NULL
+            WHERE queued.mode IN (?, ?, ?) AND queued.started_at IS NULL AND queued.completed_at IS NULL
                 AND (queued.batch_number IS NULL OR queued.batch_number = 1 OR preceding.completed_at IS NOT NULL)
             ORDER BY CASE WHEN preceding.credentials_released
                 AND preceding.completed_at >= CURRENT_TIMESTAMP - interval '15 minutes' THEN 0 ELSE 1 END,
@@ -73,17 +74,52 @@ function onboardingClaimJob(PDO $pdo, string $mode): array|false
         FROM picked WHERE job.id = picked.id
         RETURNING job.id, job.targets, job.mode, picked.authorized_credentials AS ssh_credentials
     ");
-    $claim->execute([$mode, $mode === 'registration' ? 'cleaning' : $mode]);
+    $claim->execute([$mode, $mode === 'registration' ? 'cleaning' : $mode, $mode === 'registration' ? 'collection_assignment' : $mode]);
     return $claim->fetch(PDO::FETCH_ASSOC);
 }
 
-function onboardingReadSatelliteMetadata(int|string|null $argument = null): ?array
+function onboardingCollectionRepairs(PDO $pdo, array $job): array
+{
+    $snapshot = onboardingHostCollectionSnapshot($pdo);
+    $membership = [];
+    if ($snapshot && $snapshot['fresh'] && empty($snapshot['sync_failed'])) {
+        foreach ($snapshot['hosts'] as $host) {
+            $membership[strtolower($host['hostname'])] = $host['collections'];
+        }
+    }
+    $outcomes = json_decode($job['outcomes'], true, flags: JSON_THROW_ON_ERROR);
+    $repairs = [];
+    foreach (json_decode($job['targets'], true, flags: JSON_THROW_ON_ERROR) as $index => $target) {
+        $collection = onboardingNormalizeHostCollection($target['host_collection'] ?? '');
+        $hostname = $target['fqdn'] ?? '';
+        $state = $outcomes[$index]['state'] ?? '';
+        if ($collection === null || $collection === '' || !is_string($hostname) || !is_valid_hostname($hostname)
+            || !in_array($state, ['Host found and synced; Ansible reported an error', 'Host found and synced; Ansible timed out'], true)) {
+            continue;
+        }
+        $collectionId = array_search($collection, $snapshot['collections'] ?? [], true);
+        if ($collectionId !== false && in_array($collectionId, $membership[strtolower($hostname)] ?? [], true)) continue;
+        $repairs[] = ['hostname' => $hostname, 'host_collection' => $collection, 'source_job' => (int) $job['id']];
+    }
+    return $repairs;
+}
+
+function onboardingQueueCollectionAssignment(PDO $pdo, string $user, array $targets): int
+{
+    $statement = $pdo->prepare("INSERT INTO onboarding_simulations (created_by, targets, mode)
+        VALUES (?, CAST(? AS jsonb), 'collection_assignment') RETURNING id");
+    $statement->execute([$user, json_encode($targets, JSON_THROW_ON_ERROR)]);
+    return (int) $statement->fetchColumn();
+}
+
+function onboardingReadSatelliteMetadata(int|string|null $argument = null, string ...$parameters): ?array
 {
     $command = ['/usr/bin/timeout', '25s', '/usr/bin/python3', '-B',
         APP_ROOT . '/onboarding/activation_keys.py', ONBOARDING_REGISTRATION_PROFILE];
     if ($argument !== null) {
         $command[] = (string) $argument;
     }
+    array_push($command, ...$parameters);
     $process = proc_open($command, [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
     if (!is_resource($process)) {
         return null;
